@@ -31,6 +31,11 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # The wire types are generated from openapi.json and committed, so a
+      # stale copy still type-checks green against the old contract. Runs
+      # before pnpm check for that reason: check cannot catch this itself.
+      - run: pnpm gen:api:check
+
       # prettier --check + eslint. Runs before tests so formatting/lint
       # regressions fail fast.
       - run: pnpm lint
@@ -77,5 +82,10 @@ jobs:
           D3HUB_PKPATH = "~/.ssh/d3annotation"
           cookie_secure = false
           TOML
+
+      # Renders the schema off the live app and diffs it against the committed
+      # openapi.json, which the frontend's types are generated from. Needs the
+      # config above: importing the app reads config.toml and the signing keys.
+      - run: pdm run openapi-check
 
       - run: pdm run test-cov
