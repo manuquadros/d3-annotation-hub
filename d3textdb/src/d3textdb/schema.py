@@ -2,13 +2,14 @@
 
 import enum
 from datetime import UTC, datetime
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
 import pendulum
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, EmailStr
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy import ForeignKeyConstraint
+from sqlalchemy.engine import Dialect
 from sqlalchemy.types import BINARY, String, TypeDecorator
 from sqlmodel import (
     Column,
@@ -19,6 +20,7 @@ from sqlmodel import (
     SQLModel,
     UniqueConstraint,
 )
+from sqlmodel._compat import SQLModelConfig
 
 
 class Verdict(enum.StrEnum):
@@ -33,30 +35,41 @@ class PdfIngestStatus(enum.StrEnum):
     failed = "failed"
 
 
-class SqliteUUID(TypeDecorator):
+class SqliteUUID(TypeDecorator[UUID]):
     impl = BINARY(16)
     cache_ok = True
 
-    def process_bind_param(self, value, dialect):
+    def process_bind_param(
+        self, value: UUID | str | None, dialect: Dialect
+    ) -> bytes | None:
         if value is None:
             return None
         return value.bytes if isinstance(value, UUID) else UUID(value).bytes
 
-    def process_result_value(self, value, dialect):
+    def process_result_value(self, value: Any, dialect: Dialect) -> UUID | None:
         return None if value is None else UUID(bytes=bytes(value))
 
 
-class SqliteDatetime(TypeDecorator):
+class SqliteDatetime(TypeDecorator[pendulum.DateTime]):
     """Stores a pendulum.DateTime as an ISO 8601 string in SQLite."""
 
     impl = String
     cache_ok = True
 
-    def process_bind_param(self, value, dialect):
+    def process_bind_param(
+        self, value: datetime | None, dialect: Dialect
+    ) -> str | None:
         return None if value is None else value.isoformat()
 
-    def process_result_value(self, value, dialect):
-        return None if value is None else pendulum.parse(value)
+    def process_result_value(
+        self, value: Any, dialect: Dialect
+    ) -> pendulum.DateTime | None:
+        if value is None:
+            return None
+        parsed = pendulum.parse(value)
+        if not isinstance(parsed, pendulum.DateTime):
+            raise ValueError(f"{value!r} is not an ISO 8601 datetime")
+        return parsed
 
 
 class Ontology(SQLModel, table=True):
@@ -369,7 +382,7 @@ class Relation(SQLModel, table=True):
     """Represents a user-annotated relation between two entities."""
 
     __table_args__ = (UniqueConstraint("predicate", "subject", "object"),)
-    model_config = ConfigDict(coerce_numbers_to_str=True)
+    model_config = SQLModelConfig(coerce_numbers_to_str=True)
 
     relation_id: int | None = Field(default=None, primary_key=True)
     predicate: str

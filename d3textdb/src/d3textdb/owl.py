@@ -334,13 +334,13 @@ def _parse_owl_xml(  # noqa: C901
             if children[0].tag == f"{{{_OWL_NS}}}ObjectProperty"
             else None
         )
-        cls_iri = (
+        target_iri = (
             elem_iri(children[1])
             if children[1].tag == f"{{{_OWL_NS}}}Class"
             else None
         )
-        if prop_iri and cls_iri and prop_iri not in prop_domain:
-            prop_domain[prop_iri] = cls_iri
+        if prop_iri and target_iri and prop_iri not in prop_domain:
+            prop_domain[prop_iri] = target_iri
 
     for elem in root.iter(f"{{{_OWL_NS}}}ObjectPropertyRange"):
         children = list(elem)
@@ -351,13 +351,13 @@ def _parse_owl_xml(  # noqa: C901
             if children[0].tag == f"{{{_OWL_NS}}}ObjectProperty"
             else None
         )
-        cls_iri = (
+        target_iri = (
             elem_iri(children[1])
             if children[1].tag == f"{{{_OWL_NS}}}Class"
             else None
         )
-        if prop_iri and cls_iri and prop_iri not in prop_range:
-            prop_range[prop_iri] = cls_iri
+        if prop_iri and target_iri and prop_iri not in prop_range:
+            prop_range[prop_iri] = target_iri
 
     for prop_iri in declared_properties:
         label = labels.get(prop_iri)
@@ -520,10 +520,21 @@ class OntologyStreamParser:
         self._materialized: ParsedOntology | None = None
         self._properties: list[ParsedProperty] | None = None
 
+    @property
+    def _source_path(self) -> str:
+        """The file path, for the branches where no ``content`` was given.
+
+        ``__init__`` accepts exactly one of ``path``/``content``, so this is
+        never None wherever ``self._content`` is.
+        """
+        if self._path is None:
+            raise ValueError("parser was constructed without a path")
+        return self._path
+
     def _read_head(self, n: int = 4096) -> bytes:
         if self._content is not None:
             return self._content[:n]
-        with open(self._path, "rb") as f:  # noqa: PTH123
+        with open(self._source_path, "rb") as f:  # noqa: PTH123
             return f.read(n)
 
     def _rdf_quads(self) -> Iterator[ox.Quad]:
@@ -542,7 +553,7 @@ class OntologyStreamParser:
             content = (
                 self._content
                 if self._content is not None
-                else Path(self._path).read_bytes()
+                else Path(self._source_path).read_bytes()
             )
             self._materialized = _parse_owl_xml(
                 content, self._prefix, self._base_iri

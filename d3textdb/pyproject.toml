@@ -39,6 +39,18 @@ module = "tests.*"
 allow_untyped_defs = true
 disable_error_code = "attr-defined"
 
+[[tool.mypy.overrides]]
+# None of these ship type information; narrow opt-outs rather than a global
+# ignore_missing_imports.
+module = ["defusedxml.*", "pysqlite3", "stackprinter"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# icecream is typed but declares no __all__, so `install` looks like a
+# non-exported re-export under strict's no_implicit_reexport.
+module = "icecream"
+implicit_reexport = true
+
 # Formatting/lint config unified with the backend (backend/pyproject.toml).
 [tool.ruff]
 line-length = 80
@@ -65,13 +77,13 @@ dev = [
   "icecream>=2.1.8",
   "ipython-autotime>=0.3.2",
   "mkdocs>=1.6.1",
+  "mypy>=1.18",
   "mkdocs-material>=9.6.14",
   "mkdocstrings[python]>=0.29.1",
   "pytest>=8.4.2",
   "pytest-beartype>=0.2.0",
   "rich>=14.0.0",
   "ruff>=0.11",
-  "sqlalchemy-stubs>=0.4",
   "stackprinter>=0.2.12",
 ]
 
@@ -82,3 +94,4 @@ lint = "ruff check ."
 fmt = "ruff format ."
 fmt-check = "ruff format --check ."
 test = "pytest"
+typecheck = "mypy src/"

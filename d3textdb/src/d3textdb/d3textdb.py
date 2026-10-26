@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID
@@ -25,12 +25,14 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import delete as sa_delete
+from sqlalchemy import label as sa_label
 from sqlalchemy import table as sa_table
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.schema import CreateTable
+from sqlmodel import SQLModel, col
 
 from .owl import ParsedProperty, ParsedTriple
 from .schema import (
@@ -59,7 +61,6 @@ from .schema import (
     Relation,
     SnapshotPointer,
     SnapshotRelation,
-    SQLModel,
     StatePointer,
     StateRelation,
     Triple,
@@ -75,6 +76,13 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode(
         "utf-8"
     )
+
+
+def _new_id(pk: int | None) -> int:
+    """Unwrap an ``INSERT … RETURNING`` primary key, which is never NULL."""
+    if pk is None:
+        raise RuntimeError("INSERT ... RETURNING produced no primary key")
+    return pk
 
 
 def _content_hash(pointers: list[Pointer], relations: list[Relation]) -> str:
@@ -122,8 +130,11 @@ class DuplicateCurieError(Exception):
 # loaders below build one statement per chunk of this many *parameters*.
 _MAX_SQL_VARIABLES = 20000
 
+# A JSON-ready row of scalars handed to the API layer.
+type Row = dict[str, str | int | None]
 
-def _chunks(seq: list, size: int):
+
+def _chunks[T](seq: list[T], size: int) -> Iterator[list[T]]:
     """Yield successive ``size``-length slices of ``seq`` (size >= 1)."""
     size = max(1, size)
     for start in range(0, len(seq), size):
@@ -160,7 +171,7 @@ def _fk_insertion_order(
 class D3TextDB:
     def __init__(
         self,
-        path: os.PathLike | None = None,
+        path: os.PathLike[str] | None = None,
         echo: bool = False,  # noqa: FBT001, FBT002
     ) -> None:
         """Initialize the database layer.
@@ -252,7 +263,7 @@ class D3TextDB:
                 conn.execute(text(f"DROP TRIGGER IF EXISTS {trig}"))
 
     @contextmanager
-    def _fts_bulk_reindex(self):
+    def _fts_bulk_reindex(self) -> Iterator[None]:
         """Suppress the per-row FTS triggers for a bulk write, rebuild
         once after.
 
@@ -305,11 +316,13 @@ class D3TextDB:
         mid-transaction.
         """
         md_table = SQLModel.metadata.tables[table]
-        columns = ", ".join(f'"{col.name}"' for col in md_table.columns)
+        columns = ", ".join(f'"{c.name}"' for c in md_table.columns)
         create_sql = str(CreateTable(md_table).compile(self.engine))
         raw = self.engine.raw_connection()
         try:
             dbapi = raw.dbapi_connection
+            if dbapi is None:
+                raise RuntimeError("raw connection has no DBAPI connection")
             prior_isolation = dbapi.isolation_level
             dbapi.isolation_level = None
             cursor = dbapi.cursor()
@@ -353,7 +366,7 @@ class D3TextDB:
     def _clear_preferred_flags(self, session: Session, entity_id: int) -> None:
         session.execute(
             update(EntityName)
-            .where(EntityName.entity_id == entity_id)
+            .where(col(EntityName.entity_id) == entity_id)
             .values(is_preferred=False)
         )
 
@@ -403,35 +416,36 @@ class D3TextDB:
         preferred_match_tier = func.max(
             case(
                 (func.lower(pref_name.label) == q.lower(), 0),
-                (pref_name.label.ilike(prefix_pattern), 1),
-                (pref_name.label.ilike(contains_pattern), 2),
+                (col(pref_name.label).ilike(prefix_pattern), 1),
+                (col(pref_name.label).ilike(contains_pattern), 2),
                 else_=3,
             )
         )
 
         any_name_prefix = func.min(
-            case((match_name.label.ilike(prefix_pattern), 0), else_=1)
+            case((col(match_name.label).ilike(prefix_pattern), 0), else_=1)
         )
 
         stmt = (
             select(
-                Entity.curie,
-                Entity.type,
-                Entity.confirmed,
+                col(Entity.curie),
+                col(Entity.type),
+                col(Entity.confirmed),
                 # MAX collapses the group; each entity has one preferred name
                 func.max(pref_name.label).label("preferred_name"),
                 func.min(func.length(match_name.label)).label("best_len"),
             )
-            .join(EntityName, EntityName.entity_id == Entity.entity_id)
-            .join(match_name, match_name.id == EntityName.name_id)
+            .join(EntityName, col(EntityName.entity_id) == Entity.entity_id)
+            .join(match_name, col(match_name.id) == EntityName.name_id)
             .outerjoin(
                 pref_en,
-                (pref_en.entity_id == Entity.entity_id) & pref_en.is_preferred,
+                (col(pref_en.entity_id) == Entity.entity_id)
+                & col(pref_en.is_preferred),
             )
-            .outerjoin(pref_name, pref_name.id == pref_en.name_id)
-            .where(match_name.id.in_(fts_ids))
-            .where(Entity.is_class == is_class)
-            .group_by(Entity.curie, Entity.type, Entity.confirmed)
+            .outerjoin(pref_name, col(pref_name.id) == pref_en.name_id)
+            .where(col(match_name.id).in_(fts_ids))
+            .where(col(Entity.is_class) == is_class)
+            .group_by(Entity.curie, Entity.type, col(Entity.confirmed))
             .order_by(
                 preferred_match_tier,
                 any_name_prefix,
@@ -443,15 +457,15 @@ class D3TextDB:
         if project_id is not None:
             stmt = stmt.outerjoin(
                 ProjectOntology,
-                (ProjectOntology.ontology_id == Entity.ontology_id)
-                & (ProjectOntology.project_id == project_id),
+                (col(ProjectOntology.ontology_id) == Entity.ontology_id)
+                & (col(ProjectOntology.project_id) == project_id),
             ).where(
                 # confirmed entity in one of the project's ontologies
-                (ProjectOntology.project_id == project_id)
+                (col(ProjectOntology.project_id) == project_id)
                 # OR proposed entity belonging to this project
                 | (
-                    (Entity.confirmed == False)  # noqa: E712
-                    & (Entity.project_id == project_id)
+                    (col(Entity.confirmed) == False)  # noqa: E712
+                    & (col(Entity.project_id) == project_id)
                 )
             )
 
@@ -481,17 +495,18 @@ class D3TextDB:
         pref_name = aliased(Name)
         stmt = (
             select(
-                Entity.curie,
-                Entity.type,
-                Entity.confirmed,
-                pref_name.label.label("preferred_name"),
+                col(Entity.curie),
+                col(Entity.type),
+                col(Entity.confirmed),
+                sa_label("preferred_name", col(pref_name.label)),
             )
-            .where(Entity.curie.in_(curies))
+            .where(col(Entity.curie).in_(curies))
             .outerjoin(
                 pref_en,
-                (pref_en.entity_id == Entity.entity_id) & pref_en.is_preferred,
+                (col(pref_en.entity_id) == Entity.entity_id)
+                & col(pref_en.is_preferred),
             )
-            .outerjoin(pref_name, pref_name.id == pref_en.name_id)
+            .outerjoin(pref_name, col(pref_name.id) == pref_en.name_id)
         )
         with Session(self.engine) as session:
             rows = session.execute(stmt).fetchall()
@@ -510,30 +525,30 @@ class D3TextDB:
         project_id: int,
         limit: int = 50,
         offset: int = 0,
-    ) -> tuple[list[dict], int]:
+    ) -> tuple[list[Row], int]:
         """Return proposed entities for a project, newest first."""
         pref_en = aliased(EntityName)
         pref_name = aliased(Name)
 
-        base_where = (
-            (Entity.confirmed == False)  # noqa: E712
-            & (Entity.project_id == project_id)
+        base_where = (col(Entity.confirmed) == False) & (  # noqa: E712
+            col(Entity.project_id) == project_id
         )
         stmt = (
             select(
-                Entity.entity_id,
-                Entity.curie,
-                Entity.type,
-                Entity.proposed_by,
-                Entity.proposal_status,
-                Entity.proposed_at,
-                pref_name.label.label("preferred_name"),
+                col(Entity.entity_id),
+                col(Entity.curie),
+                col(Entity.type),
+                col(Entity.proposed_by),
+                col(Entity.proposal_status),
+                col(Entity.proposed_at),
+                sa_label("preferred_name", col(pref_name.label)),
             )
             .outerjoin(
                 pref_en,
-                (pref_en.entity_id == Entity.entity_id) & pref_en.is_preferred,
+                (col(pref_en.entity_id) == Entity.entity_id)
+                & col(pref_en.is_preferred),
             )
-            .outerjoin(pref_name, pref_name.id == pref_en.name_id)
+            .outerjoin(pref_name, col(pref_name.id) == pref_en.name_id)
             .where(base_where)
         )
 
@@ -543,7 +558,7 @@ class D3TextDB:
             ).scalar_one()
 
             rows = session.execute(
-                stmt.order_by(Entity.proposed_at.desc())
+                stmt.order_by(col(Entity.proposed_at).desc())
                 .limit(limit)
                 .offset(offset)
             ).fetchall()
@@ -570,7 +585,7 @@ class D3TextDB:
         curie: str,
         kind: str,
         proposed_by: str | None = None,
-    ) -> dict:
+    ) -> Row:
         """Insert a new proposed entity into the entity table and return it
         as a dict.
 
@@ -613,20 +628,20 @@ class D3TextDB:
         project_id: int,
         limit: int = 50,
         offset: int = 0,
-    ) -> tuple[list[dict], int]:
+    ) -> tuple[list[Row], int]:
         """Return proposed properties for a project, newest first."""
         with Session(self.engine) as session:
             total = session.execute(
                 select(func.count())
                 .select_from(ProposedProperty)
-                .where(ProposedProperty.project_id == project_id)
+                .where(col(ProposedProperty.project_id) == project_id)
             ).scalar_one()
 
             rows = (
                 session.execute(
                     select(ProposedProperty)
-                    .where(ProposedProperty.project_id == project_id)
-                    .order_by(ProposedProperty.created_at.desc())
+                    .where(col(ProposedProperty.project_id) == project_id)
+                    .order_by(col(ProposedProperty.created_at).desc())
                     .limit(limit)
                     .offset(offset)
                 )
@@ -656,7 +671,7 @@ class D3TextDB:
         domain_curie: str | None = None,
         range_curie: str | None = None,
         proposed_by: str | None = None,
-    ) -> dict:
+    ) -> Row:
         """Insert a new proposed property and return it as a dict."""
         with Session(self.engine) as session:
             row = ProposedProperty(
@@ -686,7 +701,7 @@ class D3TextDB:
         metadata."""
         with Session(self.engine) as session:
             entity = session.scalars(
-                select(Entity).where(Entity.curie == curie)
+                select(Entity).where(col(Entity.curie) == curie)
             ).first()
             if entity:
                 entity.confirmed = True
@@ -705,7 +720,7 @@ class D3TextDB:
         """
         with Session(self.engine) as session:
             return session.scalars(
-                select(Entity.project_id).where(Entity.curie == curie)
+                select(col(Entity.project_id)).where(col(Entity.curie) == curie)
             ).first()
 
     def backfill_entity_project(self, curie: str, project_id: int) -> None:
@@ -717,7 +732,7 @@ class D3TextDB:
         """
         with Session(self.engine) as session:
             entity = session.scalars(
-                select(Entity).where(Entity.curie == curie)
+                select(Entity).where(col(Entity.curie) == curie)
             ).first()
             if entity and entity.project_id is None:
                 entity.project_id = project_id
@@ -728,7 +743,7 @@ class D3TextDB:
         """Delete a proposed entity and all referencing rows."""
         with Session(self.engine) as session:
             entity = session.scalars(
-                select(Entity).where(Entity.curie == curie)
+                select(Entity).where(col(Entity.curie) == curie)
             ).first()
             if not entity:
                 return
@@ -738,8 +753,11 @@ class D3TextDB:
             # Collect relation_ids that reference this entity
             rel_ids: list[int] = list(
                 session.scalars(
-                    select(Relation.relation_id).where(
-                        or_(Relation.subject == curie, Relation.object == curie)
+                    select(col(Relation.relation_id)).where(
+                        or_(
+                            col(Relation.subject) == curie,
+                            col(Relation.object) == curie,
+                        )
                     )
                 )
             )
@@ -751,82 +769,86 @@ class D3TextDB:
             if rel_ids:
                 session.execute(
                     sa_delete(StateRelation).where(
-                        StateRelation.relation_id.in_(rel_ids)
+                        col(StateRelation.relation_id).in_(rel_ids)
                     )
                 )
                 session.execute(
                     sa_delete(SnapshotRelation).where(
-                        SnapshotRelation.relation_id.in_(rel_ids)
+                        col(SnapshotRelation.relation_id).in_(rel_ids)
                     )
                 )
                 session.execute(
                     sa_delete(UserRelationReference).where(
-                        UserRelationReference.relation_id.in_(rel_ids)
+                        col(UserRelationReference.relation_id).in_(rel_ids)
                     )
                 )
                 session.execute(
                     sa_delete(CuratedAnnotationRelation).where(
-                        CuratedAnnotationRelation.relation_id.in_(rel_ids)
+                        col(CuratedAnnotationRelation.relation_id).in_(rel_ids)
                     )
                 )
                 session.execute(
                     sa_delete(CurationDecision).where(
-                        CurationDecision.relation_id.in_(rel_ids)
+                        col(CurationDecision.relation_id).in_(rel_ids)
                     )
                 )
                 session.execute(
-                    sa_delete(Relation).where(Relation.relation_id.in_(rel_ids))
+                    sa_delete(Relation).where(
+                        col(Relation.relation_id).in_(rel_ids)
+                    )
                 )
 
             # Delete pointer association rows then pointers.
             # curated_annotation_pointer FK-references pointer, so it must go
             # before the Pointer rows.
             session.execute(
-                sa_delete(StatePointer).where(StatePointer.entity_id == curie)
+                sa_delete(StatePointer).where(
+                    col(StatePointer.entity_id) == curie
+                )
             )
             session.execute(
                 sa_delete(SnapshotPointer).where(
-                    SnapshotPointer.entity_id == curie
+                    col(SnapshotPointer.entity_id) == curie
                 )
             )
             session.execute(
                 sa_delete(CuratedAnnotationPointer).where(
-                    CuratedAnnotationPointer.entity_id == curie
+                    col(CuratedAnnotationPointer.entity_id) == curie
                 )
             )
             session.execute(
-                sa_delete(Pointer).where(Pointer.entity_id == curie)
+                sa_delete(Pointer).where(col(Pointer.entity_id) == curie)
             )
 
             # Delete entity names (collect name_ids first for orphan cleanup)
             name_ids: list[int] = list(
                 session.scalars(
-                    select(EntityName.name_id).where(
-                        EntityName.entity_id == entity_int_id
+                    select(col(EntityName.name_id)).where(
+                        col(EntityName.entity_id) == entity_int_id
                     )
                 )
             )
             session.execute(
                 sa_delete(EntityName).where(
-                    EntityName.entity_id == entity_int_id
+                    col(EntityName.entity_id) == entity_int_id
                 )
             )
             if name_ids:
                 still_used = set(
                     session.scalars(
-                        select(EntityName.name_id).where(
-                            EntityName.name_id.in_(name_ids)
+                        select(col(EntityName.name_id)).where(
+                            col(EntityName.name_id).in_(name_ids)
                         )
                     )
                 )
                 orphaned = [n for n in name_ids if n not in still_used]
                 if orphaned:
                     session.execute(
-                        sa_delete(Name).where(Name.id.in_(orphaned))
+                        sa_delete(Name).where(col(Name.id).in_(orphaned))
                     )
 
             session.execute(
-                sa_delete(Entity).where(Entity.entity_id == entity_int_id)
+                sa_delete(Entity).where(col(Entity.entity_id) == entity_int_id)
             )
             session.commit()
             # The `name_ad` AFTER DELETE trigger keeps `name_fts` in sync as the
@@ -909,38 +931,42 @@ class D3TextDB:
                     # on_conflict_do_update with a no-op set lets us always get
                     # the entity_id back (needed to link Name rows), while
                     # leaving existing rows unchanged on re-save.
-                    int_entity_id = session.execute(
-                        insert(Entity)
-                        .values(
-                            curie=entity.entity_id,
-                            type=entity.kind,
-                            confirmed=False,
-                            project_id=ann.project_id,
-                            proposal_status="pending",
-                            proposed_at=now,
-                        )
-                        .on_conflict_do_update(
-                            index_elements=["curie"],
-                            set_={
-                                "type": Entity.type
-                            },  # no-op; keeps existing row
-                        )
-                        .returning(Entity.entity_id)
-                    ).scalar_one()
+                    int_entity_id = _new_id(
+                        session.execute(
+                            insert(Entity)
+                            .values(
+                                curie=entity.entity_id,
+                                type=entity.kind,
+                                confirmed=False,
+                                project_id=ann.project_id,
+                                proposal_status="pending",
+                                proposed_at=now,
+                            )
+                            .on_conflict_do_update(
+                                index_elements=["curie"],
+                                set_={
+                                    "type": Entity.type
+                                },  # no-op; keeps existing row
+                            )
+                            .returning(col(Entity.entity_id))
+                        ).scalar_one()
+                    )
 
                     # Store preferred_name so the entity is searchable and the
                     # admin listing has a meaningful label.
                     trimmed = entity.preferred_name.strip()
                     if trimmed:
-                        name_id = session.execute(
-                            insert(Name)
-                            .values(label=trimmed)
-                            .on_conflict_do_update(
-                                index_elements=["label"],
-                                set_={"label": Name.label},
-                            )
-                            .returning(Name.id)
-                        ).scalar_one()
+                        name_id = _new_id(
+                            session.execute(
+                                insert(Name)
+                                .values(label=trimmed)
+                                .on_conflict_do_update(
+                                    index_elements=["label"],
+                                    set_={"label": Name.label},
+                                )
+                                .returning(col(Name.id))
+                            ).scalar_one()
+                        )
                         session.execute(
                             insert(EntityName)
                             .values(
@@ -956,21 +982,23 @@ class D3TextDB:
                     continue
 
                 # Confirmed (ontology) entity — upsert into entity table.
-                int_entity_id = session.execute(
-                    insert(Entity)
-                    .values(
-                        curie=entity.entity_id,
-                        type=entity.kind,
-                        confirmed=True,
-                    )
-                    .on_conflict_do_update(
-                        index_elements=["curie"],
-                        set_={
-                            "type": Entity.type
-                        },  # confirmed intentionally omitted
-                    )
-                    .returning(Entity.entity_id)
-                ).scalar_one()
+                int_entity_id = _new_id(
+                    session.execute(
+                        insert(Entity)
+                        .values(
+                            curie=entity.entity_id,
+                            type=entity.kind,
+                            confirmed=True,
+                        )
+                        .on_conflict_do_update(
+                            index_elements=["curie"],
+                            set_={
+                                "type": Entity.type
+                            },  # confirmed intentionally omitted
+                        )
+                        .returning(col(Entity.entity_id))
+                    ).scalar_one()
+                )
 
                 # Upsert all names (preferred + synonyms) into Name table,
                 # then link via EntityName.
@@ -985,15 +1013,17 @@ class D3TextDB:
                 # imports.
                 self._clear_preferred_flags(session, int_entity_id)
                 for label, is_preferred in all_names:
-                    name_id = session.execute(
-                        insert(Name)
-                        .values(label=label)
-                        .on_conflict_do_update(
-                            index_elements=["label"],
-                            set_={"label": Name.label},
-                        )
-                        .returning(Name.id)
-                    ).scalar_one()
+                    name_id = _new_id(
+                        session.execute(
+                            insert(Name)
+                            .values(label=label)
+                            .on_conflict_do_update(
+                                index_elements=["label"],
+                                set_={"label": Name.label},
+                            )
+                            .returning(col(Name.id))
+                        ).scalar_one()
+                    )
                     session.execute(
                         insert(EntityName)
                         .values(
@@ -1044,19 +1074,21 @@ class D3TextDB:
             # Store relations and UserRelationReference entries.
             relation_ids: list[int] = []
             for relmodel in ann.relations:
-                relation_id = session.execute(
-                    insert(Relation)
-                    .values(relmodel.model_dump(exclude_none=True))
-                    .on_conflict_do_update(
-                        index_elements=["predicate", "subject", "object"],
-                        set_={
-                            "predicate": Relation.predicate,
-                            "subject": Relation.subject,
-                            "object": Relation.object,
-                        },
-                    )
-                    .returning(Relation.relation_id)
-                ).scalar_one()
+                relation_id = _new_id(
+                    session.execute(
+                        insert(Relation)
+                        .values(relmodel.model_dump(exclude_none=True))
+                        .on_conflict_do_update(
+                            index_elements=["predicate", "subject", "object"],
+                            set_={
+                                "predicate": Relation.predicate,
+                                "subject": Relation.subject,
+                                "object": Relation.object,
+                            },
+                        )
+                        .returning(col(Relation.relation_id))
+                    ).scalar_one()
+                )
                 relation_ids.append(relation_id)
                 session.execute(
                     insert(UserRelationReference)
@@ -1080,7 +1112,7 @@ class D3TextDB:
                     content_hash=content_hash,
                     recorded_at=now,
                 )
-                .returning(AnnotationState.state_id)
+                .returning(col(AnnotationState.state_id))
             ).scalar_one()
 
             for pointer in ann.pointers:
@@ -1115,7 +1147,7 @@ class D3TextDB:
                         content_hash=content_hash,
                         created_at=now,
                     )
-                    .returning(AnnotationSnapshot.snapshot_id)
+                    .returning(col(AnnotationSnapshot.snapshot_id))
                 ).scalar_one()
 
                 for pointer in ann.pointers:
@@ -1169,13 +1201,13 @@ class D3TextDB:
                         index_elements=conflict_target,
                         set_={conflict_target[0]: data[conflict_target[0]]},
                     )
-                    .returning(Reference.reference_id)
+                    .returning(col(Reference.reference_id))
                 )
             else:
                 stmt = (
                     insert(Reference)
                     .values(data)
-                    .returning(Reference.reference_id)
+                    .returning(col(Reference.reference_id))
                 )
 
             ref_id: int = session.scalar(stmt)
@@ -1196,7 +1228,7 @@ class D3TextDB:
     def store_items(self, items: Iterable[SQLModel]) -> None:
         """Store ``items`` into the database in accordance to their model
         class."""
-        models: dict = {}
+        models: dict[type[SQLModel], list[SQLModel]] = {}
         for item in items:
             models.setdefault(item.__class__, []).append(item)
 
@@ -1213,18 +1245,20 @@ class D3TextDB:
     def get_article_by_pubmed_id(self, pubmed_id: int) -> Reference | None:
         with Session(self.engine) as session:
             return session.scalar(
-                select(Reference).where(Reference.pubmed_id == pubmed_id)
+                select(Reference).where(col(Reference.pubmed_id) == pubmed_id)
             )
 
     def get_reference_by_doi(self, doi: str) -> Reference | None:
         with Session(self.engine) as session:
-            return session.scalar(select(Reference).where(Reference.doi == doi))
+            return session.scalar(
+                select(Reference).where(col(Reference.doi) == doi)
+            )
 
     def get_project_reference_ids(self, project_id: int) -> set[int]:
         with Session(self.engine) as session:
             rows = session.scalars(
-                select(ProjectReference.reference_id).where(
-                    ProjectReference.project_id == project_id
+                select(col(ProjectReference.reference_id)).where(
+                    col(ProjectReference.project_id) == project_id
                 )
             )
             return set(rows)
@@ -1236,11 +1270,13 @@ class D3TextDB:
                     select(Reference)
                     .join(
                         ProjectReference,
-                        Reference.reference_id == ProjectReference.reference_id,
+                        col(Reference.reference_id)
+                        == ProjectReference.reference_id,
                     )
-                    .where(ProjectReference.project_id == project_id)
+                    .where(col(ProjectReference.project_id) == project_id)
                     .order_by(
-                        Reference.year.desc(), Reference.reference_id.desc()
+                        col(Reference.year).desc(),
+                        col(Reference.reference_id).desc(),
                     )
                 )
             )
@@ -1250,19 +1286,21 @@ class D3TextDB:
     ) -> None:
         with Session(self.engine) as session:
             for relmodel in relations:
-                relation_id = session.execute(
-                    insert(Relation)
-                    .values(relmodel.model_dump(exclude_none=True))
-                    .on_conflict_do_update(
-                        index_elements=["predicate", "subject", "object"],
-                        set_={
-                            "predicate": Relation.predicate,
-                            "subject": Relation.subject,
-                            "object": Relation.object,
-                        },
-                    )
-                    .returning(Relation.relation_id)
-                ).scalar_one()
+                relation_id = _new_id(
+                    session.execute(
+                        insert(Relation)
+                        .values(relmodel.model_dump(exclude_none=True))
+                        .on_conflict_do_update(
+                            index_elements=["predicate", "subject", "object"],
+                            set_={
+                                "predicate": Relation.predicate,
+                                "subject": Relation.subject,
+                                "object": Relation.object,
+                            },
+                        )
+                        .returning(col(Relation.relation_id))
+                    ).scalar_one()
+                )
                 session.execute(
                     insert(UserRelationReference)
                     .values(
@@ -1278,12 +1316,12 @@ class D3TextDB:
 
     def get_user(self, email: str) -> User | None:
         with Session(self.engine) as session:
-            return session.scalar(select(User).where(User.email == email))
+            return session.scalar(select(User).where(col(User.email) == email))
 
     def get_user_auth(self, user_id: UUID) -> UserAuth | None:
         with Session(self.engine) as session:
             return session.scalar(
-                select(UserAuth).where(UserAuth.user_id == user_id)
+                select(UserAuth).where(col(UserAuth.user_id) == user_id)
             )
 
     def create_user(
@@ -1298,7 +1336,7 @@ class D3TextDB:
                 insert(User)
                 .values(user.model_dump(exclude_none=True))
                 .on_conflict_do_nothing(index_elements=["email"])
-                .returning(User.user_id)
+                .returning(col(User.user_id))
             )
             if user_id is None:
                 return None
@@ -1321,31 +1359,31 @@ class D3TextDB:
         """Return True if any table other than User/UserAuth references this
         user_id."""
         checks = [
-            select(AnnotationState).where(AnnotationState.user_id == user_id),
-            select(AnnotationSnapshot).where(
-                AnnotationSnapshot.user_id == user_id
-            ),
-            select(CuratedAnnotation).where(
-                CuratedAnnotation.curator_id == user_id
-            ),
-            select(CurationDecision).where(
-                CurationDecision.curator_id == user_id
-            ),
-            select(UserRelationReference).where(
-                UserRelationReference.user_id == user_id
-            ),
-            select(ProjectMembership).where(
-                ProjectMembership.user_id == user_id
-            ),
-            select(UserLastProject).where(UserLastProject.user_id == user_id),
+            select(AnnotationState)
+            .where(col(AnnotationState.user_id) == user_id)
+            .exists(),
+            select(AnnotationSnapshot)
+            .where(col(AnnotationSnapshot.user_id) == user_id)
+            .exists(),
+            select(CuratedAnnotation)
+            .where(col(CuratedAnnotation.curator_id) == user_id)
+            .exists(),
+            select(CurationDecision)
+            .where(col(CurationDecision.curator_id) == user_id)
+            .exists(),
+            select(UserRelationReference)
+            .where(col(UserRelationReference.user_id) == user_id)
+            .exists(),
+            select(ProjectMembership)
+            .where(col(ProjectMembership.user_id) == user_id)
+            .exists(),
+            select(UserLastProject)
+            .where(col(UserLastProject.user_id) == user_id)
+            .exists(),
         ]
         with Session(self.engine) as session:
             return (
-                session.scalar(
-                    select(literal_column("1")).where(
-                        or_(*[q.exists() for q in checks])
-                    )
-                )
+                session.scalar(select(literal_column("1")).where(or_(*checks)))
                 is not None
             )
 
@@ -1354,7 +1392,7 @@ class D3TextDB:
         with Session(self.engine) as session:
             session.execute(
                 update(UserAuth)
-                .where(UserAuth.user_id == user_id)
+                .where(col(UserAuth.user_id) == user_id)
                 .values(disabled=True)
             )
             session.commit()
@@ -1366,15 +1404,15 @@ class D3TextDB:
         """
         with Session(self.engine) as session:
             session.execute(
-                sa_delete(UserAuth).where(UserAuth.user_id == user_id)
+                sa_delete(UserAuth).where(col(UserAuth.user_id) == user_id)
             )
-            session.execute(sa_delete(User).where(User.user_id == user_id))
+            session.execute(sa_delete(User).where(col(User.user_id) == user_id))
             session.commit()
 
     def update_password(self, user_id: UUID, new_password: str) -> None:
         with Session(self.engine) as session:
             user_auth = session.scalar(
-                select(UserAuth).where(UserAuth.user_id == user_id)
+                select(UserAuth).where(col(UserAuth.user_id) == user_id)
             )
             if user_auth is None:
                 raise ValueError(f"No user_auth found for user_id {user_id}")
@@ -1400,15 +1438,17 @@ class D3TextDB:
             becomes available for curation. Default 2.
         """
         with Session(self.engine) as session:
-            project_id: int = session.execute(
-                insert(Project)
-                .values(
-                    name=name,
-                    description=description,
-                    required_annotators=required_annotators,
-                )
-                .returning(Project.project_id)
-            ).scalar_one()
+            project_id: int = _new_id(
+                session.execute(
+                    insert(Project)
+                    .values(
+                        name=name,
+                        description=description,
+                        required_annotators=required_annotators,
+                    )
+                    .returning(col(Project.project_id))
+                ).scalar_one()
+            )
             session.commit()
         return project_id
 
@@ -1418,34 +1458,34 @@ class D3TextDB:
         with Session(self.engine) as session:
             session.execute(
                 update(Project)
-                .where(Project.project_id == project_id)
+                .where(col(Project.project_id) == project_id)
                 .values(archived_at=datetime.now(UTC))
             )
             session.execute(
                 sa_delete(ProjectMembership).where(
-                    ProjectMembership.project_id == project_id
+                    col(ProjectMembership.project_id) == project_id
                 )
             )
             session.execute(
                 sa_delete(ProjectOntology).where(
-                    ProjectOntology.project_id == project_id
+                    col(ProjectOntology.project_id) == project_id
                 )
             )
             session.execute(
                 sa_delete(ProjectReference).where(
-                    ProjectReference.project_id == project_id
+                    col(ProjectReference.project_id) == project_id
                 )
             )
             # Drop this project's PDF-ingest subscriptions; the shared
             # PdfIngestJob rows are global and stay for other projects.
             session.execute(
                 sa_delete(PdfJobProject).where(
-                    PdfJobProject.project_id == project_id
+                    col(PdfJobProject.project_id) == project_id
                 )
             )
             session.execute(
                 sa_delete(UserLastProject).where(
-                    UserLastProject.project_id == project_id
+                    col(UserLastProject.project_id) == project_id
                 )
             )
             session.commit()
@@ -1460,7 +1500,7 @@ class D3TextDB:
         with Session(self.engine) as session:
             return list(
                 session.scalars(
-                    select(Project).where(Project.archived_at.is_(None))
+                    select(Project).where(col(Project.archived_at).is_(None))
                 ).all()
             )
 
@@ -1472,11 +1512,11 @@ class D3TextDB:
                     select(Project)
                     .join(
                         ProjectMembership,
-                        ProjectMembership.project_id == Project.project_id,
+                        col(ProjectMembership.project_id) == Project.project_id,
                     )
                     .where(
-                        ProjectMembership.user_id == user_id,
-                        Project.archived_at.is_(None),
+                        col(ProjectMembership.user_id) == user_id,
+                        col(Project.archived_at).is_(None),
                     )
                     .distinct()
                 ).all()
@@ -1517,9 +1557,9 @@ class D3TextDB:
         with Session(self.engine) as session:
             session.execute(
                 sa_delete(ProjectMembership).where(
-                    (ProjectMembership.project_id == project_id)
-                    & (ProjectMembership.user_id == user_id)
-                    & (ProjectMembership.role == role)
+                    (col(ProjectMembership.project_id) == project_id)
+                    & (col(ProjectMembership.user_id) == user_id)
+                    & (col(ProjectMembership.role) == role)
                 )
             )
             session.commit()
@@ -1531,8 +1571,8 @@ class D3TextDB:
         with Session(self.engine) as session:
             session.execute(
                 sa_delete(ProjectMembership).where(
-                    (ProjectMembership.project_id == project_id)
-                    & (ProjectMembership.user_id == user_id)
+                    (col(ProjectMembership.project_id) == project_id)
+                    & (col(ProjectMembership.user_id) == user_id)
                 )
             )
             session.commit()
@@ -1546,9 +1586,9 @@ class D3TextDB:
         """
         with Session(self.engine) as session:
             rows = session.execute(
-                select(ProjectMembership.user_id, ProjectMembership.role).where(
-                    ProjectMembership.project_id == project_id
-                )
+                select(
+                    col(ProjectMembership.user_id), col(ProjectMembership.role)
+                ).where(col(ProjectMembership.project_id) == project_id)
             ).all()
             user_roles: dict[UUID, list[str]] = {}
             for uid, role in rows:
@@ -1567,9 +1607,9 @@ class D3TextDB:
         with Session(self.engine) as session:
             return list(
                 session.scalars(
-                    select(ProjectMembership.role).where(
-                        (ProjectMembership.user_id == user_id)
-                        & (ProjectMembership.project_id == project_id)
+                    select(col(ProjectMembership.role)).where(
+                        (col(ProjectMembership.user_id) == user_id)
+                        & (col(ProjectMembership.project_id) == project_id)
                     )
                 ).all()
             )
@@ -1598,9 +1638,10 @@ class D3TextDB:
                     select(Ontology)
                     .join(
                         ProjectOntology,
-                        Ontology.ontology_id == ProjectOntology.ontology_id,
+                        col(Ontology.ontology_id)
+                        == ProjectOntology.ontology_id,
                     )
-                    .where(ProjectOntology.project_id == project_id)
+                    .where(col(ProjectOntology.project_id) == project_id)
                 )
             )
 
@@ -1611,8 +1652,8 @@ class D3TextDB:
         with Session(self.engine) as session:
             session.execute(
                 sa_delete(ProjectOntology).where(
-                    (ProjectOntology.project_id == project_id)
-                    & (ProjectOntology.ontology_id == ontology_id)
+                    (col(ProjectOntology.project_id) == project_id)
+                    & (col(ProjectOntology.ontology_id) == ontology_id)
                 )
             )
             session.commit()
@@ -1636,8 +1677,8 @@ class D3TextDB:
         with Session(self.engine) as session:
             session.execute(
                 sa_delete(ProjectReference).where(
-                    (ProjectReference.project_id == project_id)
-                    & (ProjectReference.reference_id == reference_id)
+                    (col(ProjectReference.project_id) == project_id)
+                    & (col(ProjectReference.reference_id) == reference_id)
                 )
             )
             session.commit()
@@ -1678,18 +1719,19 @@ class D3TextDB:
         :returns: PubMed ID strings where available, otherwise DOIs.
         """
         with Session(self.engine) as session:
-            completed = select(AnnotationSnapshot.reference_id).where(
-                (AnnotationSnapshot.project_id == project_id)
-                & (AnnotationSnapshot.user_id == user_id)
+            completed = select(col(AnnotationSnapshot.reference_id)).where(
+                (col(AnnotationSnapshot.project_id) == project_id)
+                & (col(AnnotationSnapshot.user_id) == user_id)
             )
             stmt = (
-                select(Reference.pubmed_id, Reference.doi)
+                select(col(Reference.pubmed_id), col(Reference.doi))
                 .join(
                     ProjectReference,
-                    ProjectReference.reference_id == Reference.reference_id,
+                    col(ProjectReference.reference_id)
+                    == Reference.reference_id,
                 )
-                .where(ProjectReference.project_id == project_id)
-                .where(Reference.reference_id.not_in(completed))
+                .where(col(ProjectReference.project_id) == project_id)
+                .where(col(Reference.reference_id).not_in(completed))
             )
             return [
                 str(pubmed_id) if pubmed_id is not None else doi
@@ -1710,9 +1752,9 @@ class D3TextDB:
                 return []
             threshold = project.required_annotators
             subq = (
-                select(AnnotationSnapshot.reference_id)
-                .where(AnnotationSnapshot.project_id == project_id)
-                .group_by(AnnotationSnapshot.reference_id)
+                select(col(AnnotationSnapshot.reference_id))
+                .where(col(AnnotationSnapshot.project_id) == project_id)
+                .group_by(col(AnnotationSnapshot.reference_id))
                 .having(
                     func.count(func.distinct(AnnotationSnapshot.user_id))
                     >= threshold
@@ -1740,9 +1782,9 @@ class D3TextDB:
             all_snaps = list(
                 session.scalars(
                     select(AnnotationSnapshot)
-                    .where(AnnotationSnapshot.project_id == project_id)
-                    .where(AnnotationSnapshot.reference_id == reference_id)
-                    .order_by(AnnotationSnapshot.snapshot_id)
+                    .where(col(AnnotationSnapshot.project_id) == project_id)
+                    .where(col(AnnotationSnapshot.reference_id) == reference_id)
+                    .order_by(col(AnnotationSnapshot.snapshot_id))
                 ).all()
             )
             # Keep only the latest snapshot per user (highest snapshot_id).
@@ -1761,21 +1803,27 @@ class D3TextDB:
                         .join(
                             SnapshotPointer,
                             (
-                                Pointer.reference_id
+                                col(Pointer.reference_id)
                                 == SnapshotPointer.reference_id
                             )
-                            & (Pointer.entity_id == SnapshotPointer.entity_id)
-                            & (Pointer.offset == SnapshotPointer.offset)
-                            & (Pointer.length == SnapshotPointer.length)
-                            & (Pointer.field == SnapshotPointer.field),
+                            & (
+                                col(Pointer.entity_id)
+                                == SnapshotPointer.entity_id
+                            )
+                            & (col(Pointer.offset) == SnapshotPointer.offset)
+                            & (col(Pointer.length) == SnapshotPointer.length)
+                            & (col(Pointer.field) == SnapshotPointer.field),
                         )
-                        .where(SnapshotPointer.snapshot_id == snap.snapshot_id)
+                        .where(
+                            col(SnapshotPointer.snapshot_id) == snap.snapshot_id
+                        )
                     ).all()
                 )
                 relation_ids = list(
                     session.scalars(
-                        select(SnapshotRelation.relation_id).where(
-                            SnapshotRelation.snapshot_id == snap.snapshot_id
+                        select(col(SnapshotRelation.relation_id)).where(
+                            col(SnapshotRelation.snapshot_id)
+                            == snap.snapshot_id
                         )
                     ).all()
                 )
@@ -1783,7 +1831,7 @@ class D3TextDB:
                     list(
                         session.scalars(
                             select(Relation).where(
-                                Relation.relation_id.in_(relation_ids)
+                                col(Relation.relation_id).in_(relation_ids)
                             )
                         ).all()
                     )
@@ -1818,39 +1866,41 @@ class D3TextDB:
         with Session(self.engine) as session:
             existing = session.scalar(
                 select(CuratedAnnotation)
-                .where(CuratedAnnotation.project_id == project_id)
-                .where(CuratedAnnotation.reference_id == reference_id)
-                .where(CuratedAnnotation.curator_id == curator_id)
+                .where(col(CuratedAnnotation.project_id) == project_id)
+                .where(col(CuratedAnnotation.reference_id) == reference_id)
+                .where(col(CuratedAnnotation.curator_id) == curator_id)
             )
             if existing is not None:
                 session.execute(
                     sa_delete(CuratedAnnotationPointer).where(
-                        CuratedAnnotationPointer.curated_id
+                        col(CuratedAnnotationPointer.curated_id)
                         == existing.curated_id
                     )
                 )
                 session.execute(
                     sa_delete(CuratedAnnotationRelation).where(
-                        CuratedAnnotationRelation.curated_id
+                        col(CuratedAnnotationRelation.curated_id)
                         == existing.curated_id
                     )
                 )
                 session.execute(
                     sa_delete(CuratedAnnotation).where(
-                        CuratedAnnotation.curated_id == existing.curated_id
+                        col(CuratedAnnotation.curated_id) == existing.curated_id
                     )
                 )
-            curated_id: int = session.execute(
-                insert(CuratedAnnotation)
-                .values(
-                    project_id=project_id,
-                    reference_id=reference_id,
-                    curator_id=curator_id,
-                    content_hash=content_hash,
-                    created_at=now,
-                )
-                .returning(CuratedAnnotation.curated_id)
-            ).scalar_one()
+            curated_id: int = _new_id(
+                session.execute(
+                    insert(CuratedAnnotation)
+                    .values(
+                        project_id=project_id,
+                        reference_id=reference_id,
+                        curator_id=curator_id,
+                        content_hash=content_hash,
+                        created_at=now,
+                    )
+                    .returning(col(CuratedAnnotation.curated_id))
+                ).scalar_one()
+            )
             for pointer in pointers:
                 session.execute(
                     insert(CuratedAnnotationPointer)
@@ -1865,19 +1915,21 @@ class D3TextDB:
                     .on_conflict_do_nothing()
                 )
             for rel in relations:
-                relation_id: int = session.execute(
-                    insert(Relation)
-                    .values(rel.model_dump(exclude_none=True))
-                    .on_conflict_do_update(
-                        index_elements=["predicate", "subject", "object"],
-                        set_={
-                            "predicate": Relation.predicate,
-                            "subject": Relation.subject,
-                            "object": Relation.object,
-                        },
-                    )
-                    .returning(Relation.relation_id)
-                ).scalar_one()
+                relation_id: int = _new_id(
+                    session.execute(
+                        insert(Relation)
+                        .values(rel.model_dump(exclude_none=True))
+                        .on_conflict_do_update(
+                            index_elements=["predicate", "subject", "object"],
+                            set_={
+                                "predicate": Relation.predicate,
+                                "subject": Relation.subject,
+                                "object": Relation.object,
+                            },
+                        )
+                        .returning(col(Relation.relation_id))
+                    ).scalar_one()
+                )
                 session.execute(
                     insert(CuratedAnnotationRelation)
                     .values(curated_id=curated_id, relation_id=relation_id)
@@ -1895,9 +1947,9 @@ class D3TextDB:
         with Session(self.engine) as session:
             curated = session.scalar(
                 select(CuratedAnnotation)
-                .where(CuratedAnnotation.project_id == project_id)
-                .where(CuratedAnnotation.reference_id == reference_id)
-                .where(CuratedAnnotation.curator_id == curator_id)
+                .where(col(CuratedAnnotation.project_id) == project_id)
+                .where(col(CuratedAnnotation.reference_id) == reference_id)
+                .where(col(CuratedAnnotation.curator_id) == curator_id)
             )
             if curated is None:
                 return None
@@ -1910,27 +1962,35 @@ class D3TextDB:
                     .join(
                         CuratedAnnotationPointer,
                         (
-                            Pointer.reference_id
+                            col(Pointer.reference_id)
                             == CuratedAnnotationPointer.reference_id
                         )
                         & (
-                            Pointer.entity_id
+                            col(Pointer.entity_id)
                             == CuratedAnnotationPointer.entity_id
                         )
-                        & (Pointer.offset == CuratedAnnotationPointer.offset)
-                        & (Pointer.length == CuratedAnnotationPointer.length)
-                        & (Pointer.field == CuratedAnnotationPointer.field),
+                        & (
+                            col(Pointer.offset)
+                            == CuratedAnnotationPointer.offset
+                        )
+                        & (
+                            col(Pointer.length)
+                            == CuratedAnnotationPointer.length
+                        )
+                        & (
+                            col(Pointer.field) == CuratedAnnotationPointer.field
+                        ),
                     )
                     .where(
-                        CuratedAnnotationPointer.curated_id
+                        col(CuratedAnnotationPointer.curated_id)
                         == curated.curated_id
                     )
                 ).all()
             )
             relation_ids = list(
                 session.scalars(
-                    select(CuratedAnnotationRelation.relation_id).where(
-                        CuratedAnnotationRelation.curated_id
+                    select(col(CuratedAnnotationRelation.relation_id)).where(
+                        col(CuratedAnnotationRelation.curated_id)
                         == curated.curated_id
                     )
                 ).all()
@@ -1939,7 +1999,7 @@ class D3TextDB:
                 list(
                     session.scalars(
                         select(Relation).where(
-                            Relation.relation_id.in_(relation_ids)
+                            col(Relation.relation_id).in_(relation_ids)
                         )
                     ).all()
                 )
@@ -1960,9 +2020,9 @@ class D3TextDB:
         with Session(self.engine) as session:
             return session.execute(
                 select(Relation)
-                .where(Relation.subject == subject)
-                .where(Relation.object == object)
-                .where(Relation.predicate == predicate)
+                .where(col(Relation.subject) == subject)
+                .where(col(Relation.object) == object)
+                .where(col(Relation.predicate) == predicate)
             ).scalar_one_or_none()
 
     def get_reference_annotation(
@@ -1983,7 +2043,7 @@ class D3TextDB:
         """
         with Session(self.engine) as session:
             reference = session.scalar(
-                select(Reference).where(Reference.pubmed_id == pubmed_id)
+                select(Reference).where(col(Reference.pubmed_id) == pubmed_id)
             )
             if reference is None:
                 raise ValueError(
@@ -1997,10 +2057,12 @@ class D3TextDB:
             # Latest state for this (project, user, reference) triple.
             latest_state = session.scalar(
                 select(AnnotationState)
-                .where(AnnotationState.project_id == project_id)
-                .where(AnnotationState.user_id == user_id)
-                .where(AnnotationState.reference_id == reference.reference_id)
-                .order_by(AnnotationState.state_id.desc())
+                .where(col(AnnotationState.project_id) == project_id)
+                .where(col(AnnotationState.user_id) == user_id)
+                .where(
+                    col(AnnotationState.reference_id) == reference.reference_id
+                )
+                .order_by(col(AnnotationState.state_id).desc())
                 .limit(1)
             )
 
@@ -2021,13 +2083,13 @@ class D3TextDB:
                     select(Pointer)
                     .join(
                         StatePointer,
-                        (Pointer.reference_id == StatePointer.reference_id)
-                        & (Pointer.entity_id == StatePointer.entity_id)
-                        & (Pointer.offset == StatePointer.offset)
-                        & (Pointer.length == StatePointer.length)
-                        & (Pointer.field == StatePointer.field),
+                        (col(Pointer.reference_id) == StatePointer.reference_id)
+                        & (col(Pointer.entity_id) == StatePointer.entity_id)
+                        & (col(Pointer.offset) == StatePointer.offset)
+                        & (col(Pointer.length) == StatePointer.length)
+                        & (col(Pointer.field) == StatePointer.field),
                     )
-                    .where(StatePointer.state_id == latest_state.state_id)
+                    .where(col(StatePointer.state_id) == latest_state.state_id)
                 )
             )
 
@@ -2038,7 +2100,9 @@ class D3TextDB:
             if entity_curies:
                 entity_rows = list(
                     session.scalars(
-                        select(Entity).where(Entity.curie.in_(entity_curies))
+                        select(Entity).where(
+                            col(Entity.curie).in_(entity_curies)
+                        )
                     )
                 )
 
@@ -2046,7 +2110,9 @@ class D3TextDB:
                 # hottest read path (annotation-open) and an article can
                 # reference hundreds of distinct entities; the old code ran two
                 # queries per entity (preferred + synonyms) → a 2N N+1.
-                internal_ids = [e.entity_id for e in entity_rows]
+                internal_ids = [
+                    e.entity_id for e in entity_rows if e.entity_id is not None
+                ]
                 preferred_by_entity: dict[int, str] = {}
                 synonyms_by_entity: dict[int, list[str]] = {
                     eid: [] for eid in internal_ids
@@ -2054,13 +2120,13 @@ class D3TextDB:
                 if internal_ids:
                     name_rows = session.execute(
                         select(
-                            EntityName.entity_id,
-                            Name.label,
-                            EntityName.is_preferred,
+                            col(EntityName.entity_id),
+                            col(Name.label),
+                            col(EntityName.is_preferred),
                         )
-                        .join(Name, Name.id == EntityName.name_id)
-                        .where(EntityName.entity_id.in_(internal_ids))
-                        .order_by(EntityName.entity_id, EntityName.id)
+                        .join(Name, col(Name.id) == EntityName.name_id)
+                        .where(col(EntityName.entity_id).in_(internal_ids))
+                        .order_by(col(EntityName.entity_id), col(EntityName.id))
                     ).all()
                     for ent_id, label, is_preferred in name_rows:
                         if is_preferred:
@@ -2069,14 +2135,18 @@ class D3TextDB:
                             synonyms_by_entity[ent_id].append(label)
 
                 for entity in entity_rows:
+                    # A selected row always carries its PK, and these rows
+                    # were matched on curie, so neither is really None; the
+                    # model types both optional for the pre-flush state.
+                    eid = entity.entity_id
+                    if eid is None or entity.curie is None:
+                        continue
                     entities.append(
                         EntityAnnotation(
                             entity_id=entity.curie,
-                            preferred_name=preferred_by_entity.get(
-                                entity.entity_id, ""
-                            ),
+                            preferred_name=preferred_by_entity.get(eid, ""),
                             kind=entity.type,
-                            synonyms=synonyms_by_entity[entity.entity_id],
+                            synonyms=synonyms_by_entity[eid],
                             confirmed=entity.confirmed,
                             is_class=entity.is_class,
                         )
@@ -2088,9 +2158,9 @@ class D3TextDB:
                     select(Relation)
                     .join(
                         StateRelation,
-                        Relation.relation_id == StateRelation.relation_id,
+                        col(Relation.relation_id) == StateRelation.relation_id,
                     )
-                    .where(StateRelation.state_id == latest_state.state_id)
+                    .where(col(StateRelation.state_id) == latest_state.state_id)
                 )
             )
 
@@ -2098,12 +2168,13 @@ class D3TextDB:
             # reference) triple has the same content hash.
             latest_snapshot = session.scalar(
                 select(AnnotationSnapshot)
-                .where(AnnotationSnapshot.project_id == project_id)
-                .where(AnnotationSnapshot.user_id == user_id)
+                .where(col(AnnotationSnapshot.project_id) == project_id)
+                .where(col(AnnotationSnapshot.user_id) == user_id)
                 .where(
-                    AnnotationSnapshot.reference_id == reference.reference_id
+                    col(AnnotationSnapshot.reference_id)
+                    == reference.reference_id
                 )
-                .order_by(AnnotationSnapshot.snapshot_id.desc())
+                .order_by(col(AnnotationSnapshot.snapshot_id).desc())
                 .limit(1)
             )
             completed = (
@@ -2134,19 +2205,21 @@ class D3TextDB:
         Conflicts are resolved on ``prefix``, which must be unique.
         """
         with Session(self.engine) as session:
-            ontology_id: int = session.execute(
-                insert(Ontology)
-                .values(name=name, prefix=prefix, uri=uri, version=version)
-                .on_conflict_do_update(
-                    index_elements=["prefix"],
-                    set_={
-                        "name": Ontology.name,
-                        "uri": Ontology.uri,
-                        "version": Ontology.version,
-                    },
-                )
-                .returning(Ontology.ontology_id)
-            ).scalar_one()
+            ontology_id: int = _new_id(
+                session.execute(
+                    insert(Ontology)
+                    .values(name=name, prefix=prefix, uri=uri, version=version)
+                    .on_conflict_do_update(
+                        index_elements=["prefix"],
+                        set_={
+                            "name": Ontology.name,
+                            "uri": Ontology.uri,
+                            "version": Ontology.version,
+                        },
+                    )
+                    .returning(col(Ontology.ontology_id))
+                ).scalar_one()
+            )
             session.commit()
         return ontology_id
 
@@ -2240,13 +2313,15 @@ class D3TextDB:
 
             curie_to_id: dict[str, int] = {}
             curies = [entity.entity_id for entity in deduped]
-            for chunk in _chunks(curies, _MAX_SQL_VARIABLES):
+            for curie_chunk in _chunks(curies, _MAX_SQL_VARIABLES):
                 curie_to_id.update(
-                    session.execute(
-                        select(Entity.curie, Entity.entity_id).where(
-                            Entity.curie.in_(chunk)
+                    (k, v)
+                    for k, v in session.execute(
+                        select(col(Entity.curie), col(Entity.entity_id)).where(
+                            col(Entity.curie).in_(curie_chunk)
                         )
                     ).all()
+                    if k is not None and v is not None
                 )
 
             # Build the per-entity name lists and the distinct label set. Drop
@@ -2266,28 +2341,32 @@ class D3TextDB:
                     distinct_labels[label] = None
 
             label_list = list(distinct_labels)
-            for chunk in _chunks(label_list, _MAX_SQL_VARIABLES):
+            for label_chunk in _chunks(label_list, _MAX_SQL_VARIABLES):
                 session.execute(
                     insert(Name)
-                    .values([{"label": label} for label in chunk])
+                    .values([{"label": label} for label in label_chunk])
                     .on_conflict_do_nothing(index_elements=["label"])
                 )
             label_to_id: dict[str, int] = {}
-            for chunk in _chunks(label_list, _MAX_SQL_VARIABLES):
+            for label_chunk in _chunks(label_list, _MAX_SQL_VARIABLES):
                 label_to_id.update(
-                    session.execute(
-                        select(Name.label, Name.id).where(Name.label.in_(chunk))
+                    (k, v)
+                    for k, v in session.execute(
+                        select(col(Name.label), col(Name.id)).where(
+                            col(Name.label).in_(label_chunk)
+                        )
                     ).all()
+                    if k is not None and v is not None
                 )
 
             # Reset preferred flags across the batch in one UPDATE so a
             # preferred name changed across re-imports doesn't leave two
             # flagged rows.
             entity_ids = list(names_by_entity)
-            for chunk in _chunks(entity_ids, _MAX_SQL_VARIABLES):
+            for id_chunk in _chunks(entity_ids, _MAX_SQL_VARIABLES):
                 session.execute(
                     update(EntityName)
-                    .where(EntityName.entity_id.in_(chunk))
+                    .where(col(EntityName.entity_id).in_(id_chunk))
                     .values(is_preferred=False)
                 )
 
@@ -2302,8 +2381,8 @@ class D3TextDB:
                 {"entity_id": eid, "name_id": nid, "is_preferred": pref}
                 for (eid, nid), pref in link_flags.items()
             ]
-            for chunk in _chunks(link_rows, _MAX_SQL_VARIABLES // 3):
-                stmt = insert(EntityName).values(chunk)
+            for link_chunk in _chunks(link_rows, _MAX_SQL_VARIABLES // 3):
+                stmt = insert(EntityName).values(link_chunk)
                 session.execute(
                     stmt.on_conflict_do_update(
                         index_elements=["entity_id", "name_id"],
@@ -2346,16 +2425,18 @@ class D3TextDB:
                 | {t.object_curie for t in triples if t.object_curie}
             )
             curie_to_id: dict[str, int] = {}
-            for chunk in _chunks(all_curies, _MAX_SQL_VARIABLES):
+            for curie_chunk in _chunks(all_curies, _MAX_SQL_VARIABLES):
                 curie_to_id.update(
-                    session.execute(
-                        select(Entity.curie, Entity.entity_id).where(
-                            Entity.curie.in_(chunk)
+                    (k, v)
+                    for k, v in session.execute(
+                        select(col(Entity.curie), col(Entity.entity_id)).where(
+                            col(Entity.curie).in_(curie_chunk)
                         )
                     ).all()
+                    if k is not None and v is not None
                 )
 
-            rows: list[dict] = []
+            rows: list[Row] = []
             for triple in triples:
                 subject_id = curie_to_id.get(triple.subject_curie)
                 if subject_id is None:
@@ -2374,9 +2455,9 @@ class D3TextDB:
                     }
                 )
 
-            for chunk in _chunks(rows, _MAX_SQL_VARIABLES // 4):
+            for row_chunk in _chunks(rows, _MAX_SQL_VARIABLES // 4):
                 session.execute(
-                    insert(Triple).values(chunk).on_conflict_do_nothing()
+                    insert(Triple).values(row_chunk).on_conflict_do_nothing()
                 )
 
             session.commit()
@@ -2434,10 +2515,10 @@ class D3TextDB:
                     select(OntologyProperty)
                     .join(
                         ProjectOntology,
-                        OntologyProperty.ontology_id
+                        col(OntologyProperty.ontology_id)
                         == ProjectOntology.ontology_id,
                     )
-                    .where(ProjectOntology.project_id == project_id)
+                    .where(col(ProjectOntology.project_id) == project_id)
                     .order_by(OntologyProperty.label)
                 )
             )
@@ -2460,24 +2541,25 @@ class D3TextDB:
 
         stmt = (
             select(
-                Entity.curie,
-                Entity.type,
-                pref_name.label.label("preferred_name"),
+                col(Entity.curie),
+                col(Entity.type),
+                sa_label("preferred_name", col(pref_name.label)),
             )
             .outerjoin(
                 pref_en,
-                (pref_en.entity_id == Entity.entity_id) & pref_en.is_preferred,
+                (col(pref_en.entity_id) == Entity.entity_id)
+                & col(pref_en.is_preferred),
             )
-            .outerjoin(pref_name, pref_name.id == pref_en.name_id)
-            .where(Entity.curie.isnot(None), Entity.is_class == True)  # noqa: E712
+            .outerjoin(pref_name, col(pref_name.id) == pref_en.name_id)
+            .where(col(Entity.curie).isnot(None), col(Entity.is_class) == True)  # noqa: E712
         )
 
         if query:
             q = f"%{query}%"
             stmt = stmt.where(
                 or_(
-                    pref_name.label.ilike(q),
-                    Entity.curie.ilike(q),
+                    col(pref_name.label).ilike(q),
+                    col(Entity.curie).ilike(q),
                 )
             )
 
@@ -2486,7 +2568,7 @@ class D3TextDB:
 
         q_lower = query.strip().lower()
 
-        def rank(e: EntityAnnotation) -> tuple:
+        def rank(e: EntityAnnotation) -> tuple[int, str]:
             name = e.preferred_name.lower()
             if name == q_lower:
                 return (0, name)
@@ -2524,26 +2606,28 @@ class D3TextDB:
 
             base = (
                 select(
-                    Entity.entity_id,
-                    Entity.curie,
-                    Entity.type,
-                    pref_name.label.label("preferred_name"),
+                    col(Entity.entity_id),
+                    col(Entity.curie),
+                    col(Entity.type),
+                    sa_label("preferred_name", col(pref_name.label)),
                 )
                 .outerjoin(
                     pref_en,
-                    (pref_en.entity_id == Entity.entity_id)
-                    & pref_en.is_preferred,
+                    (col(pref_en.entity_id) == Entity.entity_id)
+                    & col(pref_en.is_preferred),
                 )
-                .outerjoin(pref_name, pref_name.id == pref_en.name_id)
-                .where(Entity.ontology_id == ontology_id)
+                .outerjoin(pref_name, col(pref_name.id) == pref_en.name_id)
+                .where(col(Entity.ontology_id) == ontology_id)
             )
 
             if curie_filter:
-                base = base.where(Entity.curie.ilike(f"%{curie_filter}%"))
+                base = base.where(col(Entity.curie).ilike(f"%{curie_filter}%"))
             if name_filter:
-                base = base.where(pref_name.label.ilike(f"%{name_filter}%"))
+                base = base.where(
+                    col(pref_name.label).ilike(f"%{name_filter}%")
+                )
             if type_filter:
-                base = base.where(Entity.type.ilike(f"%{type_filter}%"))
+                base = base.where(col(Entity.type).ilike(f"%{type_filter}%"))
 
             total: int = (
                 session.scalar(
@@ -2553,7 +2637,7 @@ class D3TextDB:
             )
 
             rows = session.execute(
-                base.order_by(Entity.type, Entity.entity_id)
+                base.order_by(Entity.type, col(Entity.entity_id))
                 .limit(limit)
                 .offset(offset)
             ).fetchall()
@@ -2576,7 +2660,7 @@ class D3TextDB:
         subject_filter: str = "",
         predicate_filter: str = "",
         object_filter: str = "",
-    ) -> tuple[list[dict], int]:
+    ) -> tuple[list[Row], int]:
         """Return a page of triples whose subject belongs to the ontology.
 
         Each dict has: subject_curie, subject_name, predicate, object_curie,
@@ -2588,29 +2672,33 @@ class D3TextDB:
 
             base = (
                 select(
-                    Triple.predicate,
-                    Triple.object_literal,
-                    subject_ent.curie.label("subject_curie"),
-                    object_ent.curie.label("object_curie"),
+                    col(Triple.predicate),
+                    col(Triple.object_literal),
+                    sa_label("subject_curie", col(subject_ent.curie)),
+                    sa_label("object_curie", col(object_ent.curie)),
                 )
-                .join(subject_ent, Triple.subject_id == subject_ent.entity_id)
-                .outerjoin(object_ent, Triple.object_id == object_ent.entity_id)
-                .where(subject_ent.ontology_id == ontology_id)
+                .join(
+                    subject_ent, col(Triple.subject_id) == subject_ent.entity_id
+                )
+                .outerjoin(
+                    object_ent, col(Triple.object_id) == object_ent.entity_id
+                )
+                .where(col(subject_ent.ontology_id) == ontology_id)
             )
 
             if subject_filter:
                 base = base.where(
-                    subject_ent.curie.ilike(f"%{subject_filter}%")
+                    col(subject_ent.curie).ilike(f"%{subject_filter}%")
                 )
             if predicate_filter:
                 base = base.where(
-                    Triple.predicate.ilike(f"%{predicate_filter}%")
+                    col(Triple.predicate).ilike(f"%{predicate_filter}%")
                 )
             if object_filter:
                 base = base.where(
                     or_(
-                        object_ent.curie.ilike(f"%{object_filter}%"),
-                        Triple.object_literal.ilike(f"%{object_filter}%"),
+                        col(object_ent.curie).ilike(f"%{object_filter}%"),
+                        col(Triple.object_literal).ilike(f"%{object_filter}%"),
                     )
                 )
 
@@ -2635,15 +2723,15 @@ class D3TextDB:
             if all_curies:
                 pref_name = aliased(Name)
                 for curie, label in session.execute(
-                    select(Entity.curie, pref_name.label)
+                    select(col(Entity.curie), col(pref_name.label))
                     .join(
                         EntityName,
-                        EntityName.entity_id == Entity.entity_id,
+                        col(EntityName.entity_id) == Entity.entity_id,
                     )
-                    .join(pref_name, pref_name.id == EntityName.name_id)
+                    .join(pref_name, col(pref_name.id) == EntityName.name_id)
                     .where(
-                        EntityName.is_preferred == True,  # noqa: E712
-                        Entity.curie.in_(all_curies),
+                        col(EntityName.is_preferred) == True,  # noqa: E712
+                        col(Entity.curie).in_(all_curies),
                     )
                 ).fetchall():
                     if curie:
@@ -2675,7 +2763,7 @@ class D3TextDB:
             return list(
                 session.scalars(
                     select(OntologyProperty)
-                    .where(OntologyProperty.ontology_id == ontology_id)
+                    .where(col(OntologyProperty.ontology_id) == ontology_id)
                     .order_by(OntologyProperty.label)
                 )
             )
@@ -2688,22 +2776,22 @@ class D3TextDB:
         ontology's entities — the ontology must be free of annotations first.
         """
         with Session(self.engine) as session:
-            entity_curies = select(Entity.curie).where(
-                Entity.ontology_id == ontology_id
+            entity_curies = select(col(Entity.curie)).where(
+                col(Entity.ontology_id) == ontology_id
             )
             annotation_count = session.scalar(
                 select(func.count()).where(
                     or_(
                         exists(
-                            select(Pointer.entity_id).where(
-                                Pointer.entity_id.in_(entity_curies)
+                            select(col(Pointer.entity_id)).where(
+                                col(Pointer.entity_id).in_(entity_curies)
                             )
                         ),
                         exists(
-                            select(Relation.relation_id).where(
+                            select(col(Relation.relation_id)).where(
                                 or_(
-                                    Relation.subject.in_(entity_curies),
-                                    Relation.object.in_(entity_curies),
+                                    col(Relation.subject).in_(entity_curies),
+                                    col(Relation.object).in_(entity_curies),
                                 )
                             )
                         ),
@@ -2718,8 +2806,8 @@ class D3TextDB:
 
             entity_ids: list[int] = list(
                 session.scalars(
-                    select(Entity.entity_id).where(
-                        Entity.ontology_id == ontology_id
+                    select(col(Entity.entity_id)).where(
+                        col(Entity.ontology_id) == ontology_id
                     )
                 )
             )
@@ -2728,56 +2816,60 @@ class D3TextDB:
                 session.execute(
                     sa_delete(Triple).where(
                         or_(
-                            Triple.subject_id.in_(entity_ids),
-                            Triple.object_id.in_(entity_ids),
+                            col(Triple.subject_id).in_(entity_ids),
+                            col(Triple.object_id).in_(entity_ids),
                         )
                     )
                 )
 
                 name_ids: list[int] = list(
                     session.scalars(
-                        select(EntityName.name_id).where(
-                            EntityName.entity_id.in_(entity_ids)
+                        select(col(EntityName.name_id)).where(
+                            col(EntityName.entity_id).in_(entity_ids)
                         )
                     )
                 )
 
                 session.execute(
                     sa_delete(EntityName).where(
-                        EntityName.entity_id.in_(entity_ids)
+                        col(EntityName.entity_id).in_(entity_ids)
                     )
                 )
 
                 if name_ids:
                     still_used = set(
                         session.scalars(
-                            select(EntityName.name_id).where(
-                                EntityName.name_id.in_(name_ids)
+                            select(col(EntityName.name_id)).where(
+                                col(EntityName.name_id).in_(name_ids)
                             )
                         )
                     )
                     orphaned = [n for n in name_ids if n not in still_used]
                     if orphaned:
                         session.execute(
-                            sa_delete(Name).where(Name.id.in_(orphaned))
+                            sa_delete(Name).where(col(Name.id).in_(orphaned))
                         )
 
                 session.execute(
-                    sa_delete(Entity).where(Entity.entity_id.in_(entity_ids))
+                    sa_delete(Entity).where(
+                        col(Entity.entity_id).in_(entity_ids)
+                    )
                 )
 
             session.execute(
                 sa_delete(OntologyProperty).where(
-                    OntologyProperty.ontology_id == ontology_id
+                    col(OntologyProperty.ontology_id) == ontology_id
                 )
             )
             session.execute(
                 sa_delete(ProjectOntology).where(
-                    ProjectOntology.ontology_id == ontology_id
+                    col(ProjectOntology.ontology_id) == ontology_id
                 )
             )
             session.execute(
-                sa_delete(Ontology).where(Ontology.ontology_id == ontology_id),
+                sa_delete(Ontology).where(
+                    col(Ontology.ontology_id) == ontology_id
+                ),
             )
             session.commit()
             # The `name_ad` trigger removes each deleted Name from `name_fts` as
@@ -2822,8 +2914,8 @@ class D3TextDB:
         with Session(self.engine) as session:
             rows = session.scalars(
                 select(CurationDecision).where(
-                    CurationDecision.project_id == project_id,
-                    CurationDecision.curator_id == curator_id,
+                    col(CurationDecision.project_id) == project_id,
+                    col(CurationDecision.curator_id) == curator_id,
                 )
             ).all()
         return {row.relation_id: row.verdict for row in rows}

@@ -5,7 +5,7 @@
 groups = ["default", "dev"]
 strategy = []
 lock_version = "4.5.1"
-content_hash = "sha256:086f5078f0daad730498ec36f037f50e564a219f5b3b4150f15ef7fab7363f35"
+content_hash = "sha256:73e91cf677eebfd92db13c5a91cbfd34199ee4e2d7f66c8011e2b45346a17cfd"
 
 [[metadata.targets]]
 requires_python = ">=3.12"
@@ -1437,19 +1437,6 @@ files = [
     {file = "sqlalchemy-2.0.50-cp314-cp314t-win_amd64.whl", hash = "sha256:c5c3cdb753a9004183e1ccb634b41611654c989e61bc68617ce878e46d6f1e51"},
     {file = "sqlalchemy-2.0.50-py3-none-any.whl", hash = "sha256:92064363517a3ff8212b5a93b8c62876579d8dfd1ca5b561335f30152d884fa9"},
     {file = "sqlalchemy-2.0.50.tar.gz", hash = "sha256:af5607d11ef90fd6a5c0549fe0045dce1663d427426bcfb506dcb5346a85a3b9"},
-]
-
-[[package]]
-name = "sqlalchemy-stubs"
-version = "0.4"
-summary = ""
-dependencies = [
-    "mypy",
-    "typing-extensions",
-]
-files = [
-    {file = "sqlalchemy-stubs-0.4.tar.gz", hash = "sha256:c665d6dd4482ef642f01027fa06c3d5e91befabb219dc71fc2a09e7d7695f7ae"},
-    {file = "sqlalchemy_stubs-0.4-py3-none-any.whl", hash = "sha256:5eec7aa110adf9b957b631799a72fef396b23ff99fe296df726645d01e312aa5"},
 ]
 
 [[package]]
