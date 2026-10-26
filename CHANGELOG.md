@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Login and change-password are rate-limited per client IP (default 10/minute each, configurable), throttling password brute-force and enumeration attempts.
 - Changing a password now enforces a policy: the new password must be at least 8 characters, differ from the current one, and stay within bcrypt's 72-byte limit (so a long password can't be silently truncated).
 - Upgraded the backend dependency set; the `nltk` transitive dependency moved to 3.10.0+, which fixes a path traversal in `FramenetCorpusReader` (CVE-2026-12074), a DNS-rebinding SSRF bypass in `nltk.pathsec` (CVE-2026-12075), and a quadratic ReDoS in `ReviewsCorpusReader` (CVE-2026-12061). None of the affected readers are reachable from the API surface, so this is hardening rather than a fix for a live exposure.
+- Refreshed the `apiadapters` lock, which still pinned `nltk` 3.9.4 and so carried a batch of advisories fixed upstream in 3.10.0–3.10.3, among them a critical JVM argument-injection bypass in the Stanford wrappers (CVE-2026-79675); it now pins 3.10.3, the version the backend already resolved. Only a standalone install from that lock was ever exposed — the backend installs `apiadapters` from its path and takes `nltk` from its own lock — and the single `nltk` entry point in the tree is `RegexpTokenizer`, so no Java wrapper, corpus reader, or model loader is reached. CVE-2026-81726 has no fixed release yet and is unreachable for the same reason.
 
 ## [0.1.4]
 
