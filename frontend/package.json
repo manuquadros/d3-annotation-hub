@@ -10,6 +10,7 @@
         "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
         "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
         "lint": "prettier --check . && eslint .",
+        "knip": "knip",
         "format": "prettier --write .",
         "test": "vitest run",
         "test:cov": "vitest run --coverage",
@@ -38,6 +39,7 @@
         "eslint-plugin-tsdoc": "0.5.2",
         "globals": "^17.9.0",
         "jsdom": "29.1.1",
+        "knip": "^6.35.1",
         "marked": "^18.0.9",
         "mdsvex": "^0.12.8",
         "openapi-typescript": "^7.13.0",
@@ -51,7 +53,8 @@
         "typescript-eslint": "^8.67.0",
         "typescript-eslint-language-service": "5.0.5",
         "vite": "^8.2.1",
-        "vitest": "^4.1.10"
+        "vitest": "^4.1.10",
+        "vitest-axe": "^0.1.0"
     },
     "type": "module",
     "dependencies": {

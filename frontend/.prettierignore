@@ -13,3 +13,7 @@ test-results
 
 # Third-party assets
 static/digidive
+
+# Agent harness state, not project source
+.claude
+.mcp.json
