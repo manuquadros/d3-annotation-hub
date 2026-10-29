@@ -18,9 +18,10 @@ from d3textdb.schema import (
     UserAuth,
     Verdict,
 )
+from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, select
 
-from ..utils import cse_citation
+from ..utils import cse_citation, persisted_id
 from ._annodb import annodb
 
 
@@ -47,7 +48,7 @@ def search_users(query: str, limit: int = 20) -> list[tuple[User, UserAuth]]:
     with Session(annodb.engine) as session:
         rows = session.execute(
             select(User, UserAuth)
-            .join(UserAuth, UserAuth.user_id == User.user_id)
+            .join(UserAuth, col(UserAuth.user_id) == User.user_id)
             .where(col(User.email).ilike(f"%{query}%"))
             .limit(_clamp_limit(limit))
         ).all()
@@ -190,7 +191,7 @@ def list_users() -> list[tuple[User, UserAuth]]:
     with Session(annodb.engine) as session:
         rows = session.execute(
             select(User, UserAuth).join(
-                UserAuth, UserAuth.user_id == User.user_id
+                UserAuth, col(UserAuth.user_id) == User.user_id
             )
         ).all()
         return [(u, a) for u, a in rows]
@@ -259,14 +260,14 @@ def get_curation_claims(  # noqa: C901
 
         snapshot_ids = [s.snapshot_id for s in snapshots]
         snap_to_ref: dict[int, int] = {
-            s.snapshot_id: s.reference_id for s in snapshots
+            persisted_id(s.snapshot_id): s.reference_id for s in snapshots
         }
 
         rel_rows = session.execute(
             select(Relation, SnapshotRelation.snapshot_id)
             .join(
                 SnapshotRelation,
-                Relation.relation_id == SnapshotRelation.relation_id,
+                col(Relation.relation_id) == SnapshotRelation.relation_id,
             )
             .where(col(SnapshotRelation.snapshot_id).in_(snapshot_ids))
         ).all()
@@ -318,7 +319,7 @@ def get_curation_claims(  # noqa: C901
                     col(Reference.reference_id).in_(ref_ids)
                 )
             ).all():
-                refs[ref.reference_id] = ref
+                refs[persisted_id(ref.reference_id)] = ref
 
         return claims_map, refs, entity_curies, relation_ids
 
@@ -355,19 +356,22 @@ def get_project_queue_with_status(
                 )
             ).all()
         )
+        # sqlmodel's select() is only overloaded up to four entities; this
+        # five-column list needs SQLAlchemy's own, which Session.execute
+        # takes just the same.
         rows = session.execute(
-            select(
-                Reference.pubmed_id,
-                Reference.doi,
-                Reference.reference_id,
-                Reference.authors,
-                Reference.year,
+            sa_select(
+                col(Reference.pubmed_id),
+                col(Reference.doi),
+                col(Reference.reference_id),
+                col(Reference.authors),
+                col(Reference.year),
             )
             .join(
                 ProjectReference,
-                ProjectReference.reference_id == Reference.reference_id,
+                col(ProjectReference.reference_id) == Reference.reference_id,
             )
-            .where(ProjectReference.project_id == project_id)
+            .where(col(ProjectReference.project_id) == project_id)
         ).all()
         return [
             (

@@ -5,6 +5,10 @@ import pathlib
 
 import tomlkit
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
 CONFIG_DIR = pathlib.Path(__file__).parent
 
@@ -35,10 +39,24 @@ if PK_PATH is None:
     )
 with pathlib.Path(PK_PATH).expanduser().open(mode="rb") as sec:
     private_key_bytes = sec.read()
-    PRIVATE_KEY = serialization.load_ssh_private_key(
+    _private_key = serialization.load_ssh_private_key(
         private_key_bytes, password=None
     )
 
 with (CONFIG_DIR / "d3annotation.pub").open(mode="rb") as pubkey_file:
     public_key_bytes = pubkey_file.read()
-    PUBLIC_KEY = serialization.load_ssh_public_key(public_key_bytes)
+    _public_key = serialization.load_ssh_public_key(public_key_bytes)
+
+# The keys are loaded from whatever the deployment points at, so the key type
+# the EdDSA algorithm needs is checked here rather than assumed at every
+# sign/verify call site.
+if not isinstance(_private_key, Ed25519PrivateKey) or not isinstance(
+    _public_key, Ed25519PublicKey
+):
+    raise RuntimeError(
+        f"{ALGORITHM} needs an Ed25519 keypair; got "
+        f"{type(_private_key).__name__} / {type(_public_key).__name__}"
+    )
+
+PRIVATE_KEY: Ed25519PrivateKey = _private_key
+PUBLIC_KEY: Ed25519PublicKey = _public_key

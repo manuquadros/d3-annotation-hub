@@ -12,3 +12,14 @@ def cse_citation(authors: str, year: int) -> str:
     if len(last_names) == 2:
         return f"{last_names[0]} & {last_names[1]} {year}"
     return f"{last_names[0]} et al. {year}"
+
+
+def persisted_id(pk: int | None) -> int:
+    """Unwrap the primary key of a row that came out of the database.
+
+    SQLModel declares autoincrement primary keys ``int | None`` to describe the
+    pre-INSERT state; a row read back from a query always carries one.
+    """
+    if pk is None:
+        raise RuntimeError("row read from the database has no primary key")
+    return pk

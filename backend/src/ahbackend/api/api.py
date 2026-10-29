@@ -33,6 +33,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     UploadFile,
 )
 from fastapi.concurrency import run_in_threadpool
@@ -121,6 +122,7 @@ from ahbackend.db.queries import (
     user_has_references,
 )
 from ahbackend.fetch import fetch_reference_from_ncbi
+from ahbackend.utils import persisted_id
 
 
 @runtime_checkable
@@ -152,7 +154,17 @@ app = FastAPI(generate_unique_id_function=_operation_id)
 # /token and /change-password); the app just needs the instance on its state
 # and the 429 handler registered.
 app.state.limiter = users.limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+def _rate_limit_handler(request: Request, exc: Exception) -> Response:
+    # Starlette types every handler as taking a bare Exception; slowapi's
+    # takes the concrete one, so the narrowing happens here.
+    if not isinstance(exc, RateLimitExceeded):
+        raise exc
+    return _rate_limit_exceeded_handler(request, exc)
+
+
+app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
 
 
 @app.exception_handler(DuplicateCurieError)
@@ -716,7 +728,10 @@ def list_ontology_entities(
     entities, total = get_ontology_entities(
         ontology_id, limit, offset, curie_filter, name_filter, type_filter
     )
-    return OntologyEntityPage(entities=entities, total=total)
+    return OntologyEntityPage(
+        entities=[EntityAnnotationOut.model_validate(e) for e in entities],
+        total=total,
+    )
 
 
 class OntologyTripleOut(BaseModel):
@@ -1529,8 +1544,9 @@ def add_references(
         elif ref.reference_id in existing_ids:
             already_in_project += 1
         else:
-            add_reference_to_project(project_id, ref.reference_id)
-            existing_ids.add(ref.reference_id)
+            reference_id = persisted_id(ref.reference_id)
+            add_reference_to_project(project_id, reference_id)
+            existing_ids.add(reference_id)
             imported += 1
 
     return AddReferencesResponse(
@@ -1649,7 +1665,7 @@ def curation_queue(
     refs = get_curation_queue(project_id)
     return [
         ReferenceInfo(
-            reference_id=r.reference_id,
+            reference_id=persisted_id(r.reference_id),
             pubmed_id=r.pubmed_id,
             doi=r.doi,
             title=r.title,
@@ -1910,7 +1926,7 @@ def annotator_snapshots(
 
     return SnapshotsResponse(
         reference=ReferenceInfo(
-            reference_id=ref.reference_id,
+            reference_id=persisted_id(ref.reference_id),
             pubmed_id=ref.pubmed_id,
             doi=ref.doi,
             title=ref.title,

@@ -237,10 +237,10 @@ def save_curated_annotation(
                     ).where(
                         or_(
                             *(
-                                (Pointer.reference_id == p.reference_id)
-                                & (Pointer.entity_id == p.entity_id)
-                                & (Pointer.offset == p.offset)
-                                & (Pointer.length == p.length)
+                                (col(Pointer.reference_id) == p.reference_id)
+                                & (col(Pointer.entity_id) == p.entity_id)
+                                & (col(Pointer.offset) == p.offset)
+                                & (col(Pointer.length) == p.length)
                                 for p in pointers
                             )
                         )
@@ -294,7 +294,7 @@ def mark_annotation_complete(
             .where(AnnotationState.project_id == project_id)
             .where(AnnotationState.user_id == user_id)
             .where(AnnotationState.reference_id == reference_id)
-            .order_by(AnnotationState.state_id.desc())
+            .order_by(col(AnnotationState.state_id).desc())
             .limit(1)
         )
 
