@@ -63,9 +63,14 @@ jobs:
           # run steps), so point its cache at the backend's lockfile.
           cache-dependency-path: backend/pdm.lock
 
-      # xmlparser and pdfparser are public GitHub repos fetched over HTTPS;
+      # xmlparser and manuscribe are public GitHub repos fetched over HTTPS;
       # d3textdb and apiadapters are local path deps tracked in this monorepo.
       - run: pdm install
+
+      # mypy needs no config.toml: it reads the sources, it does not import the
+      # app. d3textdb ships a py.typed marker, so this also catches a signature
+      # change over there that the backend has not been updated for.
+      - run: pdm run typecheck
 
       # config + SSH keys are loaded at import time and are not in the repo.
       # The DB is monkeypatched in tests, so an ephemeral EdDSA keypair is
@@ -89,3 +94,32 @@ jobs:
       - run: pdm run openapi-check
 
       - run: pdm run test-cov
+
+  d3textdb:
+    name: d3textdb tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: d3textdb
+    steps:
+      - uses: actions/checkout@v4
+
+      # d3textdb is vendored here but is its own pdm project with its own
+      # lockfile and venv, so it is gated on its own rather than through the
+      # backend's interpreter.
+      - uses: pdm-project/setup-pdm@v4
+        with:
+          python-version: "3.13"
+          cache: true
+          cache-dependency-path: d3textdb/pdm.lock
+
+      - run: pdm install
+
+      - run: pdm run lint
+
+      - run: pdm run fmt-check
+
+      # strict mypy; clean as of the sqlalchemy-stubs removal.
+      - run: pdm run typecheck
+
+      - run: pdm run test
