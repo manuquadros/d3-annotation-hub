@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Retrieve PubMed abstract when fulltext is not available via PMC.
+- Show a progress bar when importing (potentially large) ontologies.
+- Extract metadata from the ontology file to populate the import fields.
+- Harden ontology metadata extraction against malicious XML entity-expansion in uploaded files.
+
 ### Changed
 
 - A reference with no PubMed ID no longer fails to load: the frontend required one, while the backend has always allowed a DOI-identified article to omit it. The frontend's wire types are now generated from the backend's OpenAPI schema (`pnpm gen:api`) rather than hand-mirrored.
@@ -56,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Adding or removing a project member (admin panel and a project's Users page) and deleting a project now refresh the sidebar immediately: the Annotate/Curate links, the project switcher, and the project list no longer show your old roles or a deleted project until the next navigation or reload.
 - Saving an annotation now validates the whole body: a malformed pointer, relation, reference, or user (a non-numeric offset or year, a pointer field outside `abstract`/`body`, a missing required field) is rejected with a 422 instead of being accepted and written to the database. Only the annotation's own top-level fields were checked before.
 - The admin panel's secondary buttons (Manage, Cancel, Edit, Load more, + New Project and the rest) look and behave like Digidive muted buttons again, with their hover and disabled treatment restored; a page-local rule had repainted all 17 as small flat grey text. The project description column keeps its muted text at the row's size.
+- Fix internal database error when deleting an ontology that has associated properties or project assignments.
+- Project managers who also hold the annotator role can now see the annotation queue in the sidebar.
 
 ### Security
 
@@ -71,20 +80,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing a password now enforces a policy: the new password must be at least 8 characters, differ from the current one, and stay within bcrypt's 72-byte limit (so a long password can't be silently truncated).
 - Upgraded the backend dependencies; `nltk` moved to 3.10.0+, fixing a path traversal in `FramenetCorpusReader` (CVE-2026-12074), a DNS-rebinding SSRF bypass (CVE-2026-12075), and a quadratic ReDoS (CVE-2026-12061). None of the affected readers are reachable from the API surface, so this is hardening, not a live exposure.
 - Refreshed the `apiadapters` lock from `nltk` 3.9.4 to 3.10.3, clearing advisories including a critical JVM argument-injection bypass in the Stanford wrappers (CVE-2026-79675). Only a standalone install from that lock was exposed, and its one `nltk` entry point, `RegexpTokenizer`, reaches no Java wrapper — nor the unfixed CVE-2026-81726.
-
-## [0.1.4]
-
-### Added
-
-- Retrieve PubMed abstract when fulltext is not available via PMC.
-- Show a progress bar when importing (potentially large) ontologies.
-- Extract metadata from the ontology file to populate the import fields.
-- Harden ontology metadata extraction against malicious XML entity-expansion in uploaded files.
-
-### Fixed
-
-- Fix internal database error when deleting an ontology that has associated properties or project assignments.
-- Project managers who also hold the annotator role can now see the annotation queue in the sidebar.
 
 ## [0.1.3] - 2026-05-13
 
