@@ -24,6 +24,11 @@ from sqlmodel import Session, col, select
 from ..utils import cse_citation, persisted_id
 from ._annodb import annodb
 
+REFERENCE_KEY_PREFIX = "ref:"
+"""Marks a queue identifier that carries a reference_id rather than a PubMed
+id or a DOI. Bare digits stay PubMed ids so URLs handed out before the key
+form existed keep resolving to the same article."""
+
 
 def _clamp_limit(limit: int) -> int:
     """Guard against SQLite's ``LIMIT -1`` (== unbounded) footgun.
@@ -74,6 +79,34 @@ def get_reference_by_doi(doi: str) -> Reference | None:
 def get_reference_by_id(reference_id: int) -> Reference | None:
     with Session(annodb.engine) as session:
         return session.get(Reference, reference_id)
+
+
+def _ascii_int(text: str) -> int | None:
+    """``int(text)`` when ``text`` is a plain run of ASCII digits, else None.
+
+    ``str.isdigit()`` on its own is not that test: it also accepts superscripts
+    and other numeric characters that ``int()`` rejects, so guarding with it
+    alone turns an unresolvable identifier into a ValueError out of the
+    resolver instead of a None the caller can answer 404 to.
+    """
+    return int(text) if text.isascii() and text.isdigit() else None
+
+
+def resolve_reference(ref_identifier: str) -> Reference | None:
+    """Resolve a queue identifier, whichever form it takes, to its reference.
+
+    The single place that decides what a ``ref`` string from the queue (or
+    from a bookmarked URL) means: a ``ref:``-tagged primary key, a DOI, or a
+    bare PubMed id. The tag is what keeps the key form from being mistaken for
+    a PubMed id of the same digits.
+    """
+    if ref_identifier.startswith(REFERENCE_KEY_PREFIX):
+        key = _ascii_int(ref_identifier.removeprefix(REFERENCE_KEY_PREFIX))
+        return None if key is None else get_reference_by_id(key)
+    if ref_identifier.startswith("10."):
+        return get_reference_by_doi(ref_identifier)
+    pubmed_id = _ascii_int(ref_identifier)
+    return None if pubmed_id is None else get_reference_by_pubmed_id(pubmed_id)
 
 
 def get_project_reference_ids(project_id: int) -> set[int]:
@@ -333,9 +366,22 @@ def get_curation_decisions(
 def get_reference_annotation(
     ref_identifier: str, user_id: str, project_id: int
 ) -> ReferenceAnnotation:
+    reference = resolve_reference(ref_identifier)
+    if reference is None:
+        raise ValueError(f"Reference {ref_identifier} not found")
     return annodb.get_reference_annotation(
-        int(ref_identifier), uuid.UUID(user_id), project_id
+        persisted_id(reference.reference_id), uuid.UUID(user_id), project_id
     )
+
+
+def _queue_identifier(
+    pubmed_id: int | None, doi: str | None, reference_id: int
+) -> str:
+    if pubmed_id is not None:
+        return str(pubmed_id)
+    if doi is not None:
+        return doi
+    return f"{REFERENCE_KEY_PREFIX}{reference_id}"
 
 
 def get_project_queue_with_status(
@@ -344,8 +390,9 @@ def get_project_queue_with_status(
     """Return all project references with completion status for the user.
 
     Returns a list of (identifier, citation, completed) tuples where identifier
-    is the pubmed_id string when available, otherwise the doi, and citation is
-    a CSE-style key (e.g. "Smith et al. 2004").
+    is the pubmed_id string when available, otherwise the doi, otherwise the
+    ``ref:``-tagged reference_id, and citation is a CSE-style key (e.g. "Smith
+    et al. 2004").
     """
     with Session(annodb.engine) as session:
         completed_ref_ids = set(
@@ -375,7 +422,7 @@ def get_project_queue_with_status(
         ).all()
         return [
             (
-                str(pubmed_id) if pubmed_id is not None else doi,
+                _queue_identifier(pubmed_id, doi, ref_id),
                 cse_citation(authors, year),
                 ref_id in completed_ref_ids,
             )

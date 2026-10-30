@@ -23,6 +23,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, col, delete, select
 
 from ._annodb import annodb
+from .queries import resolve_reference
 
 
 def create_user(user: User, password: str) -> UUID | None:
@@ -258,21 +259,12 @@ def save_curated_annotation(
     )
 
 
-def _resolve_reference(ref_identifier: str) -> Reference | None:
-    if ref_identifier.startswith("10."):
-        return annodb.get_reference_by_doi(ref_identifier)
-    try:
-        return annodb.get_article_by_pubmed_id(int(ref_identifier))
-    except (ValueError, TypeError):
-        return None
-
-
 def mark_annotation_complete(
     project_id: int, user_id: UUID, ref_identifier: str
 ) -> None:
     """Idempotent: does nothing if a snapshot already exists for the
     (project, user, reference) triple."""
-    ref = _resolve_reference(ref_identifier)
+    ref = resolve_reference(ref_identifier)
     if ref is None:
         return
 
@@ -347,7 +339,7 @@ def mark_annotation_incomplete(
 ) -> None:
     """Delete all AnnotationSnapshot rows for the (project, user,
     reference) triple."""
-    ref = _resolve_reference(ref_identifier)
+    ref = resolve_reference(ref_identifier)
     if ref is None:
         return
 

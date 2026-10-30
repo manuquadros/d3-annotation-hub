@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An article identified by a DOI alone, or by no identifier at all, can now be opened from the annotation queue, annotated and saved. Previously the queue listed it but opening it answered "not found", and re-saving detached the annotation. Links by PubMed ID keep working.
 - Renaming a CURIE to one already in use returns a 409 instead of a server error (curation and admin).
 - Renaming a CURIE to an empty/whitespace value is rejected (422).
 - In the admin panel, a proposed entity's Accept/Reject buttons are disabled while its CURIE rename is in flight.

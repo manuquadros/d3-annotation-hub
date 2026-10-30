@@ -18,6 +18,13 @@ from d3textdb.schema import (
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
+def _ref_id(db: D3TextDB, pubmed_id: int) -> int:
+    """The stored key of the reference with ``pubmed_id``."""
+    reference = db.get_article_by_pubmed_id(pubmed_id)
+    assert reference is not None
+    return reference.reference_id
+
+
 def ref_annotations(project_id: int):
     ref15117974 = Reference(
         authors=(
@@ -218,7 +225,9 @@ def test_db_schema() -> None:
         db.store_annotation(ann)
 
     fromdb = db.get_reference_annotation(
-        pubmed_id=15117974, user_id=user_id, project_id=project_id
+        reference_id=_ref_id(db, 15117974),
+        user_id=user_id,
+        project_id=project_id,
     )
     original = refannotations[1]
 
@@ -346,7 +355,7 @@ def test_store_annotation_with_existing_reference_id() -> None:
     db.store_annotation(annotation)
 
     fromdb = db.get_reference_annotation(
-        pubmed_id=15117974,
+        reference_id=_ref_id(db, 15117974),
         user_id=user.user_id,
         project_id=annotation.project_id,
     )
@@ -414,7 +423,7 @@ def test_get_reference_annotation() -> None:
     db.store_annotation(annotation)
 
     retrieved = db.get_reference_annotation(
-        pubmed_id=payload["reference"]["pubmed_id"],
+        reference_id=_ref_id(db, payload["reference"]["pubmed_id"]),
         user_id=user.user_id,
         project_id=annotation.project_id,
     )
@@ -527,7 +536,9 @@ def test_get_reference_annotation_resolves_names_and_synonyms() -> None:
     db.store_annotation(annotation)
 
     retrieved = db.get_reference_annotation(
-        pubmed_id=424242, user_id=user.user_id, project_id=project_id
+        reference_id=_ref_id(db, 424242),
+        user_id=user.user_id,
+        project_id=project_id,
     )
 
     by_curie = {e.entity_id: e for e in retrieved.entities}
@@ -561,7 +572,7 @@ def test_get_reference_annotation_user_not_found() -> None:
         match=f"User with user_id {non_existent_user_id} not found",
     ):
         db.get_reference_annotation(
-            pubmed_id=payload["reference"]["pubmed_id"],
+            reference_id=_ref_id(db, payload["reference"]["pubmed_id"]),
             user_id=non_existent_user_id,
             project_id=annotation.project_id,
         )
@@ -581,16 +592,18 @@ def test_get_reference_annotation_reference_not_found() -> None:
     user = User(**user_data)
     db.create_user(user, "testpassword")
 
-    non_existent_pubmed_id = 99999999
+    non_existent_reference_id = 99999999
 
     project_id = db.create_project("Test Project")
 
     with pytest.raises(
         ValueError,
-        match=f"Reference with pubmed_id {non_existent_pubmed_id} not found",
+        match=(
+            f"Reference with reference_id {non_existent_reference_id} not found"
+        ),
     ):
         db.get_reference_annotation(
-            pubmed_id=non_existent_pubmed_id,
+            reference_id=non_existent_reference_id,
             user_id=user.user_id,
             project_id=project_id,
         )
@@ -607,7 +620,7 @@ def test_store_annotation_idempotent() -> None:
     db.store_annotation(annotation)
 
     retrieved = db.get_reference_annotation(
-        pubmed_id=payload["reference"]["pubmed_id"],
+        reference_id=_ref_id(db, payload["reference"]["pubmed_id"]),
         user_id=user.user_id,
         project_id=annotation.project_id,
     )
@@ -628,7 +641,7 @@ def test_store_annotation_new_state_supersedes_old() -> None:
 
     # Verify initial state
     retrieved = db.get_reference_annotation(
-        pubmed_id=payload["reference"]["pubmed_id"],
+        reference_id=_ref_id(db, payload["reference"]["pubmed_id"]),
         user_id=user.user_id,
         project_id=initial_annotation.project_id,
     )
@@ -672,7 +685,7 @@ def test_store_annotation_new_state_supersedes_old() -> None:
     db.store_annotation(updated_annotation)
 
     retrieved = db.get_reference_annotation(
-        pubmed_id=payload["reference"]["pubmed_id"],
+        reference_id=_ref_id(db, payload["reference"]["pubmed_id"]),
         user_id=user.user_id,
         project_id=initial_annotation.project_id,
     )
@@ -710,7 +723,7 @@ def test_store_annotation_transaction_rollback() -> None:
     db.store_annotation(initial_annotation)
 
     retrieved = db.get_reference_annotation(
-        pubmed_id=payload["reference"]["pubmed_id"],
+        reference_id=_ref_id(db, payload["reference"]["pubmed_id"]),
         user_id=user.user_id,
         project_id=initial_annotation.project_id,
     )
@@ -742,7 +755,7 @@ def test_store_annotation_transaction_rollback() -> None:
 
     # Old state must still be returned
     retrieved = db.get_reference_annotation(
-        pubmed_id=payload["reference"]["pubmed_id"],
+        reference_id=_ref_id(db, payload["reference"]["pubmed_id"]),
         user_id=user.user_id,
         project_id=initial_annotation.project_id,
     )

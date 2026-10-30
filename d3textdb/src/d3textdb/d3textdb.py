@@ -1178,10 +1178,11 @@ class D3TextDB:
     def store_reference(self, reference: Reference) -> int:
         """Store reference and return its primary key.
 
-        Upserts by pubmed_id when set, else by doi when set, else plain insert.
-        reference_id is always excluded from the INSERT so that the DB
-        auto-assigns a fresh PK for new rows; existing rows are matched on the
-        natural identifier and left otherwise unchanged.
+        Upserts by pubmed_id when set, else by doi when set, else by
+        reference_id when the caller already holds one, else plain insert. A
+        new row's reference_id is left to the DB; existing rows are matched on
+        whichever identifier the reference carries and left otherwise
+        unchanged.
         """
         data = reference.model_dump(exclude={"reference_id"}, exclude_none=True)
 
@@ -1189,6 +1190,12 @@ class D3TextDB:
             conflict_target = ["pubmed_id"]
         elif reference.doi is not None:
             conflict_target = ["doi"]
+        elif reference.reference_id is not None:
+            # An article with neither identifier has nothing but its key to be
+            # recognised by, so without this every re-save would insert a
+            # duplicate and orphan the annotations from the queued reference.
+            data["reference_id"] = reference.reference_id
+            conflict_target = ["reference_id"]
         else:
             conflict_target = None
 
@@ -2026,7 +2033,7 @@ class D3TextDB:
             ).scalar_one_or_none()
 
     def get_reference_annotation(
-        self, pubmed_id: int, user_id: UUID, project_id: int
+        self, reference_id: int, user_id: UUID, project_id: int
     ) -> ReferenceAnnotation:
         """Retrieve reference annotation from the database.
 
@@ -2035,19 +2042,17 @@ class D3TextDB:
         the latest state's content hash matches the most recent
         AnnotationSnapshot for the same triple.
 
-        :param pubmed_id: PubMed id to retrieve with annotations from the db.
+        :param reference_id: Key of the reference to retrieve annotations for.
         :param user_id: User id to retrieve annotations for.
         :param project_id: Project the annotation belongs to.
-        :return: ReferenceAnnotation model for ``pubmed_id`` and ``user_id``.
+        :return: ReferenceAnnotation model for ``reference_id`` and ``user_id``.
         :raises ValueError: If reference or user not found.
         """
         with Session(self.engine) as session:
-            reference = session.scalar(
-                select(Reference).where(col(Reference.pubmed_id) == pubmed_id)
-            )
+            reference = session.get(Reference, reference_id)
             if reference is None:
                 raise ValueError(
-                    f"Reference with pubmed_id {pubmed_id} not found"
+                    f"Reference with reference_id {reference_id} not found"
                 )
 
             user = session.get(User, user_id)
