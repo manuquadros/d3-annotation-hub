@@ -19,7 +19,7 @@ dependencies = [
   "d3textdb",
   "apiadapters",
   "xmlparser @ git+https://github.com/manuquadros/xmlparser.git@master",
-  "pdfparser @ git+https://github.com/manuquadros/pdfparser.git@main",
+  "manuscribe @ git+https://github.com/manuquadros/manuscribe.git@main",
   "gunicorn>=25.3.0",
   "tomlkit>=0.14.0",
   "xkcdpass>=1.30.0",
@@ -45,7 +45,6 @@ dev = [
   "mypy>=1.18",
   "pre-commit>=4.2.0",
   "pudb>=2024.1.3",
-  "pydata-sphinx-theme>=0.16.0",
   "pyls-memestra>=0.0.16",
   "pylsp-mypy>=0.6.9",
   "pylsp-rope>=0.1.17",
@@ -59,10 +58,6 @@ dev = [
   "rich>=13.9.4",
   "rope>=1.13.0",
   "ruff>=0.11",
-  "sphinx-autobuild>=2024",
-  "sphinx-book-theme>=1",
-  "sphinx-pydantic>=0.1.1",
-  "sphinx>=8.1.3",
   "stackprinter>=0.2.12",
   "types-tqdm>=4.67.0.20241221",
   "pip-audit>=2.10.0",
@@ -76,8 +71,6 @@ fmt-check = "ruff format --check ."
 test = "pytest"
 test-cov = "pytest --cov=ahbackend --cov-report=term-missing"
 typecheck = "mypy src/"
-docs-build.shell = "sphinx-apidoc -o docs/api src/ahbackend --force && sphinx-build docs docs/_build/html"
-docs-serve = "sphinx-autobuild docs docs/_build/html --open-browser"
 audit = "pip-audit"
 openapi = "python -m ahbackend.openapi"
 openapi-check = "python -m ahbackend.openapi --check"
