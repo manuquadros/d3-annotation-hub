@@ -92,8 +92,26 @@ def _ascii_int(text: str) -> int | None:
     return int(text) if text.isascii() and text.isdigit() else None
 
 
-def resolve_reference(ref_identifier: str) -> Reference | None:
-    """Resolve a queue identifier, whichever form it takes, to its reference.
+def _scoped_to_project(
+    reference: Reference | None, project_id: int
+) -> Reference | None:
+    """``reference``, unless ``project_id`` does not hold it.
+
+    Belonging to the project proves nothing about the reference: identifiers
+    are client-supplied and the ``ref:`` form walks a dense primary key, so
+    without this check a member of one project reaches every row in the
+    table. Answering None rather than raising keeps a foreign reference
+    indistinguishable from one that does not exist.
+    """
+    if reference is None or (
+        reference.reference_id not in get_project_reference_ids(project_id)
+    ):
+        return None
+    return reference
+
+
+def resolve_reference(ref_identifier: str, project_id: int) -> Reference | None:
+    """Resolve a queue identifier to its reference within a project.
 
     The single place that decides what a ``ref`` string from the queue (or
     from a bookmarked URL) means: a ``ref:``-tagged primary key, a DOI, or a
@@ -102,11 +120,36 @@ def resolve_reference(ref_identifier: str) -> Reference | None:
     """
     if ref_identifier.startswith(REFERENCE_KEY_PREFIX):
         key = _ascii_int(ref_identifier.removeprefix(REFERENCE_KEY_PREFIX))
-        return None if key is None else get_reference_by_id(key)
-    if ref_identifier.startswith("10."):
-        return get_reference_by_doi(ref_identifier)
-    pubmed_id = _ascii_int(ref_identifier)
-    return None if pubmed_id is None else get_reference_by_pubmed_id(pubmed_id)
+        found = None if key is None else get_reference_by_id(key)
+    elif ref_identifier.startswith("10."):
+        found = get_reference_by_doi(ref_identifier)
+    else:
+        pubmed_id = _ascii_int(ref_identifier)
+        found = (
+            None if pubmed_id is None else get_reference_by_pubmed_id(pubmed_id)
+        )
+    return _scoped_to_project(found, project_id)
+
+
+def resolve_stored_reference(
+    reference: Reference, project_id: int
+) -> Reference | None:
+    """The row within ``project_id`` that storing ``reference`` would land on.
+
+    ``store_reference`` matches an existing row on pubmed_id, else doi, else
+    the primary key; following the same order is what makes this vet the row
+    the write actually touches. A reference carrying none of the three names
+    no stored row at all, so it is not in any project.
+    """
+    if reference.pubmed_id is not None:
+        found = get_reference_by_pubmed_id(reference.pubmed_id)
+    elif reference.doi is not None:
+        found = get_reference_by_doi(reference.doi)
+    elif reference.reference_id is not None:
+        found = get_reference_by_id(reference.reference_id)
+    else:
+        found = None
+    return _scoped_to_project(found, project_id)
 
 
 def get_project_reference_ids(project_id: int) -> set[int]:
@@ -366,7 +409,7 @@ def get_curation_decisions(
 def get_reference_annotation(
     ref_identifier: str, user_id: str, project_id: int
 ) -> ReferenceAnnotation:
-    reference = resolve_reference(ref_identifier)
+    reference = resolve_reference(ref_identifier, project_id)
     if reference is None:
         raise ValueError(f"Reference {ref_identifier} not found")
     return annodb.get_reference_annotation(

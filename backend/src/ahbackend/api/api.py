@@ -117,6 +117,7 @@ from ahbackend.db.queries import (
     list_proposed_properties,
     list_user_projects,
     list_users,
+    resolve_stored_reference,
     search_entities,
     search_users,
     user_has_references,
@@ -1054,7 +1055,16 @@ def store_annotation(
     # Persist under the authenticated identity; a client-supplied user/project
     # must never let the caller impersonate another annotator or write into a
     # project they don't belong to.
-    upsert_annotation(annotation.to_annotation(current_user))
+    to_store = annotation.to_annotation(current_user)
+    # Membership is only half the check: the reference is named by the client
+    # too, and the store upserts on whichever identifier it carries, so a
+    # member could otherwise write state against any row in the table.
+    if (
+        resolve_stored_reference(to_store.reference, annotation.project_id)
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Reference not found")
+    upsert_annotation(to_store)
 
 
 def _generate_password(length: int = 16) -> str:

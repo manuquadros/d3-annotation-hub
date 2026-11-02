@@ -7,9 +7,12 @@ the same round trip over all three identity shapes. Shared ``db``/``client``/
 ``login`` fixtures live in ``conftest.py``.
 """
 
+from datetime import UTC, datetime
+
 import pytest
-from d3textdb.schema import Reference
+from d3textdb.schema import AnnotationSnapshot, Reference
 from d3textdb.schema import User as DbUser
+from sqlmodel import Session, select
 
 _EMAIL = "annotator@identifier-test.example"
 _PASSWORD = "identifier-secret"
@@ -151,3 +154,105 @@ def test_a_numeric_looking_identifier_int_rejects_is_not_found(queued):
             headers=auth,
         )
         assert r.status_code == 204, r.text
+
+
+@pytest.fixture()
+def foreign(queued, db):
+    """A second project the annotator belongs to, holding no reference.
+
+    The reference from ``queued`` stays in the first project, so naming it
+    against this one is exactly a member of one project reaching into
+    another. Yields ``(client, other_project_id, identifier, auth)``.
+    """
+    client, project_id, _, auth = queued
+    user = db.get_user(_EMAIL)
+    other_id = db.create_project("Other Project", required_annotators=1)
+    db.add_project_member(other_id, user.user_id, "annotator")
+    return client, other_id, _queued_identifier(client, project_id, auth), auth
+
+
+def test_reading_a_reference_of_another_project_is_not_found(foreign):
+    client, other_id, identifier, auth = foreign
+
+    r = client.get(
+        f"/reference/?ref_identifier={identifier}&project_id={other_id}",
+        headers=auth,
+    )
+    assert r.status_code == 404, r.text
+
+
+def test_saving_against_a_reference_of_another_project_is_not_found(
+    queued, foreign
+):
+    client, project_id, reference_id, auth = queued
+    _, other_id, identifier, _ = foreign
+
+    annotation = client.get(
+        f"/reference/?ref_identifier={identifier}&project_id={project_id}",
+        headers=auth,
+    ).json()
+    annotation["project_id"] = other_id
+    annotation["entities"] = [
+        {
+            "entity_id": _ENTITY,
+            "preferred_name": "Xylanase",
+            "kind": "Enzyme",
+            "confirmed": True,
+        }
+    ]
+    annotation["pointers"] = [
+        {
+            "reference_id": reference_id,
+            "entity_id": _ENTITY,
+            "offset": 6,
+            "length": 8,
+        }
+    ]
+
+    r = client.post("/save/", json=annotation, headers=auth)
+    assert r.status_code == 404, r.text
+
+
+def test_completing_a_reference_of_another_project_writes_nothing(foreign, db):
+    """Both verbs answer 204 for a ref they cannot resolve, so the proof that
+    nothing happened has to be read off the snapshot table."""
+    client, other_id, identifier, auth = foreign
+
+    r = client.post(
+        f"/projects/{other_id}/queue/complete?ref={identifier}", headers=auth
+    )
+    assert r.status_code == 204, r.text
+    with Session(db.engine) as session:
+        assert session.exec(select(AnnotationSnapshot)).all() == []
+
+
+def test_uncompleting_a_reference_of_another_project_deletes_nothing(
+    queued, foreign, db
+):
+    """Seeded with the very row an unguarded complete verb would have left.
+
+    Deleting a snapshot is keyed on the (project, user, reference) triple, so
+    the only rows a foreign identifier can reach are ones the gap itself
+    created; the guard has to stop the delete resolving that reference at all.
+    """
+    _, _, reference_id, _ = queued
+    client, other_id, identifier, auth = foreign
+    user = db.get_user(_EMAIL)
+    with Session(db.engine) as session:
+        session.add(
+            AnnotationSnapshot(
+                project_id=other_id,
+                user_id=user.user_id,
+                reference_id=reference_id,
+                content_hash="",
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+
+    r = client.delete(
+        f"/projects/{other_id}/queue/complete?ref={identifier}", headers=auth
+    )
+    assert r.status_code == 204, r.text
+    with Session(db.engine) as session:
+        assert len(session.exec(select(AnnotationSnapshot)).all()) == 1

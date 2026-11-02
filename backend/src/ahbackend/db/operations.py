@@ -264,7 +264,7 @@ def mark_annotation_complete(
 ) -> None:
     """Idempotent: does nothing if a snapshot already exists for the
     (project, user, reference) triple."""
-    ref = resolve_reference(ref_identifier)
+    ref = resolve_reference(ref_identifier, project_id)
     if ref is None:
         return
 
@@ -339,7 +339,7 @@ def mark_annotation_incomplete(
 ) -> None:
     """Delete all AnnotationSnapshot rows for the (project, user,
     reference) triple."""
-    ref = resolve_reference(ref_identifier)
+    ref = resolve_reference(ref_identifier, project_id)
     if ref is None:
         return
 
