@@ -168,7 +168,56 @@ EOF
 
 ---
 
-## 8. Build the frontend
+## 8. Create the database
+
+The repository carries no database file — `.gitignore` excludes `*.db`, so a
+fresh clone has none. The backend resolves it at import time, hardcoded to the
+package directory:
+
+```python
+db_path = Path(__file__).parent / "database.db"
+```
+
+Starting the service without that file does not fail: SQLModel creates the
+schema on connect, and you get a working application with no users and no
+articles, which nobody can log in to. Create it first.
+
+`init_db.py` ships with `d3textdb`. It writes a new database at the path you
+give it and creates one superuser, prompting for the password twice:
+
+```bash
+sudo -i -u annotationhub pdm run --project /opt/annotationhub/app/backend \
+    python /opt/annotationhub/app/d3textdb/scripts/init_db.py \
+    /opt/annotationhub/app/backend/src/ahbackend/db/database.db \
+    --admin-email you@example.com
+```
+
+Run it through the backend environment, as above: `d3textdb` is a path
+dependency of the backend, so that environment already has the script's
+imports. The `d3textdb/` directory is a separate project with its own lockfile
+and is not installed on the server.
+
+The output path must be exactly that one — the hardcoded path above is the
+only place the backend looks.
+
+That superuser can then create projects and further users through the Admin
+panel. To carry over an existing corpus instead, pass a TinyDB JSON file as a
+second positional argument and `init_db.py` imports its references.
+
+**The database lives inside the installed package.** `git pull` leaves it
+alone, because it is ignored rather than tracked — but re-cloning into
+`/opt/annotationhub/app`, or removing the directory to reinstall, deletes all
+annotation data with it. Take a copy before any such step:
+
+```bash
+sudo -u annotationhub cp \
+    /opt/annotationhub/app/backend/src/ahbackend/db/database.db \
+    /opt/annotationhub/database-$(date +%F).db
+```
+
+---
+
+## 9. Build the frontend
 
 `VITE_API_URL` is baked into the build. On the same VM the backend is on
 `127.0.0.1:8000`, which is where the SvelteKit server will reach it.
@@ -181,7 +230,7 @@ sudo -u annotationhub VITE_API_URL=http://127.0.0.1:8000 pnpm build
 
 ---
 
-## 9. Create systemd service files
+## 10. Create systemd service files
 
 **Backend:**
 
@@ -241,7 +290,7 @@ EOF
 
 ---
 
-## 10. Enable and start the services
+## 11. Enable and start the services
 
 ```bash
 sudo systemctl daemon-reload
@@ -253,7 +302,7 @@ sudo systemctl status ah-backend ah-frontend
 
 ---
 
-## 11. Install the TLS certificate
+## 12. Install the TLS certificate
 
 Your certificate is provided as a `.pem` file. nginx needs the certificate and
 private key as separate files. If your `.pem` contains both (you'll see both a
@@ -278,7 +327,7 @@ sudo chmod 600 /etc/pki/tls/private/annotation-hub.key
 
 ---
 
-## 12. Configure nginx
+## 13. Configure nginx
 
 Rocky Linux nginx uses `/etc/nginx/conf.d/` — there is no `sites-available` by default.
 
@@ -315,7 +364,7 @@ sudo nginx -t && sudo systemctl enable --now nginx
 
 ---
 
-## 13. Allow nginx to proxy (SELinux)
+## 14. Allow nginx to proxy (SELinux)
 
 SELinux is enforcing on Rocky Linux by default and will block nginx from
 connecting to local ports. This one boolean fixes it:
