@@ -1,0 +1,50 @@
+# Backend
+
+The backend is a [FastAPI](https://fastapi.tiangolo.com/) application written in Python 3.13, managed with `pdm`.
+
+## Structure
+
+| Module | Description |
+|---|---|
+| `ahbackend.api.api` | FastAPI app, CORS config, route definitions |
+| `ahbackend.users.users` | JWT authentication, login/logout, password management |
+| `ahbackend.db.queries` | Read paths over the `d3textdb` library |
+| `ahbackend.db.operations` | Write paths over the `d3textdb` library |
+| `ahbackend.config` | Loads `config.toml` and SSH keys at import time |
+
+## Configuration
+
+The backend requires a `config.toml` in the working directory (`backend/`):
+
+```toml
+[authentication]
+access_token_expire_minutes = 15
+algorithm = "EdDSA"
+D3HUB_PKPATH = "~/.ssh/d3annotation"
+cookie_secure = false  # set true in production (HTTPS only)
+```
+
+It also requires an Ed25519 key pair for signing tokens: the private key at
+the path given by `D3HUB_PKPATH` (the environment variable of the same name
+overrides the config value), and the matching public key at
+`src/ahbackend/config/d3annotation.pub`. Both are read at import time, so the
+application will not start without them.
+
+## Commands
+
+```bash
+# Install dependencies
+pdm install
+
+# Development server
+pdm run dev
+
+# Lint
+pdm run lint
+
+# Format (ruff format)
+pdm run fmt
+
+# Run the tests
+pdm run test
+```
