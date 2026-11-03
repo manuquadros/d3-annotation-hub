@@ -563,6 +563,17 @@
             ],
             "title": "Body"
           },
+          "body_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Error"
+          },
           "object_pointers": {
             "items": {
               "$ref": "#/components/schemas/EvidencePointerItem"

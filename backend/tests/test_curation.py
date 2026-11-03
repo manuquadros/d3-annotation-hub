@@ -14,7 +14,9 @@ from d3textdb.schema import Entity, Pointer, Reference, Relation
 from d3textdb.schema import User as DbUser
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
+from xmlparser import XMLSyntaxError
 
+import ahbackend.api.api as api_module
 from ahbackend.api.api import PointerOut, RelationOut
 
 _PMID = 30000001
@@ -264,6 +266,66 @@ class TestCurationClaims:
         assert evidence[0]["reference_id"] == ref_id
         assert evidence[0]["subject_pointers"] == [{"offset": 5, "length": 7}]
         assert evidence[0]["object_pointers"] == [{"offset": 20, "length": 8}]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            XMLSyntaxError("not well-formed", None, 1, 1),
+            RuntimeError("the stylesheet blew up"),
+        ],
+        ids=["malformed-body", "transform-crash"],
+    )
+    def test_an_unrenderable_body_costs_only_its_own_snippet(
+        self, seeded, db, monkeypatch, failure
+    ):
+        """Claims fan out over a project, so one bad body must not empty it.
+
+        The page that reads this endpoint turns any non-ok response into an
+        empty claims list, which a curator cannot tell from a project with
+        nothing to curate.
+        """
+        client, curator_auth, project_id, ref_id = seeded
+        with Session(db.engine) as session:
+            ref = session.get(Reference, ref_id)
+            assert ref is not None
+            ref.body = "<body><sec><p>Evidence text.</p></sec></body>"
+            session.add(ref)
+            session.commit()
+
+        def _fail(_: str) -> str:
+            raise failure
+
+        monkeypatch.setattr(api_module, "transform_article", _fail)
+
+        r = client.get(
+            f"/projects/{project_id}/curation/claims", headers=curator_auth
+        )
+
+        assert r.status_code == 200, r.text
+        claims = r.json()["claims"]
+        assert len(claims) == 1
+        evidence = claims[0]["evidence"]
+        assert len(evidence) == 1
+        assert evidence[0]["body"] is None
+        assert evidence[0]["body_error"]
+
+    def test_a_rendered_body_reports_no_error(self, seeded, db):
+        """The failure field has to stay empty on the ordinary path."""
+        client, curator_auth, project_id, ref_id = seeded
+        with Session(db.engine) as session:
+            ref = session.get(Reference, ref_id)
+            assert ref is not None
+            ref.body = "<body><sec><p>Evidence text.</p></sec></body>"
+            session.add(ref)
+            session.commit()
+
+        r = client.get(
+            f"/projects/{project_id}/curation/claims", headers=curator_auth
+        )
+
+        evidence = r.json()["claims"][0]["evidence"][0]
+        assert evidence["body_error"] is None
+        assert evidence["body"] is not None
 
     def test_entities_map_includes_claim_curies(self, seeded):
         client, curator_auth, project_id, _ = seeded

@@ -17,6 +17,7 @@ from d3textdb.owl import (
     peek_ontology_metadata,
 )
 from d3textdb.schema import (
+    BodyFormat,
     EntityAnnotation,
     Ontology,
     Pointer,
@@ -206,6 +207,53 @@ def reference_body_xml(ref: Reference) -> str:
         f"<article><front><article-meta>{pmc_tag}</article-meta></front>"
         f"{ref.body or ''}</article>"
     )
+
+
+BODY_UNAVAILABLE = "The stored text of this article could not be displayed."
+
+
+def render_reference_body(ref: Reference) -> str | None:
+    """Render a reference body as the HTML every view displays, or ``None``
+    when the reference has no body.
+
+    :raises HTTPException: 422, when a JATS body will not parse. Falling back
+        to an empty body hands the annotator a blank article and no hint that
+        anything went wrong.
+    """
+    if not ref.body:
+        return None
+    if ref.body_format is BodyFormat.html:
+        return ref.body
+    try:
+        return transform_article(reference_body_xml(ref))
+    except XMLSyntaxError as e:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"The body of reference {ref.reference_id} is not "
+                "well-formed XML and could not be rendered."
+            ),
+        ) from e
+
+
+def render_reference_body_or_reason(
+    ref: Reference,
+) -> tuple[str | None, str | None]:
+    """Render a body as :func:`render_reference_body` does, but report a
+    failure instead of raising it.
+
+    :return: ``(html, None)``, or ``(None, reason)`` when the body will not
+        render.
+
+    For the views that fan out over a whole project, where aborting costs the
+    curator every *other* reference too. Deliberately catches anything the
+    transform can raise: one unrenderable body is worth one missing snippet,
+    never the page.
+    """
+    try:
+        return render_reference_body(ref), None
+    except Exception:
+        return None, BODY_UNAVAILABLE
 
 
 origins = ["http://localhost:5173"]
@@ -411,10 +459,7 @@ def fetch_annotation(
     except XMLSyntaxError:
         abstract = ref.abstract
 
-    try:
-        body = transform_article(reference_body_xml(ref)) if ref.body else None
-    except XMLSyntaxError:
-        body = None
+    body = render_reference_body(ref)
 
     return ReferenceAnnotationOut.model_validate(
         reference_annotation.model_copy(
@@ -1703,6 +1748,9 @@ class EvidenceItem(BaseModel):
     pubmed_id: int | None
     title: str
     body: str | None
+    # A null body is the ordinary case of a reference with no stored text; a
+    # curator needs to tell that apart from text that failed to render.
+    body_error: str | None = None
     subject_pointers: list[EvidencePointerItem]
     object_pointers: list[EvidencePointerItem]
 
@@ -1756,18 +1804,14 @@ def curation_claims(
             ref = refs.get(ref_id)
             if ref is None:
                 continue
-            body_html: str | None = None
-            if ref.body:
-                try:
-                    body_html = transform_article(reference_body_xml(ref))
-                except Exception:
-                    body_html = None
+            body_html, body_error = render_reference_body_or_reason(ref)
             evidence_items.append(
                 EvidenceItem(
                     reference_id=ref_id,
                     pubmed_id=ref.pubmed_id,
                     title=ref.title,
                     body=body_html,
+                    body_error=body_error,
                     subject_pointers=[
                         EvidencePointerItem(offset=offset, length=length)
                         for offset, length in ptrs["subject_pointers"]
@@ -1919,12 +1963,7 @@ def annotator_snapshots(
         except XMLSyntaxError:
             abstract_html = ref.abstract
 
-    body_html: str | None = None
-    if ref.body:
-        try:
-            body_html = transform_article(reference_body_xml(ref))
-        except Exception:
-            body_html = None
+    body_html = render_reference_body(ref)
 
     curated_ptr_rows, curated_rel_rows = get_curated_annotation(
         project_id, reference_id, current_user.user_id

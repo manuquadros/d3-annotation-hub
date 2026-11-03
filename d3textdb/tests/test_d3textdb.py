@@ -6,6 +6,7 @@ from sqlmodel import Session, SQLModel, select
 
 from d3textdb import D3TextDB, OntologyInUseError
 from d3textdb.schema import (
+    BodyFormat,
     Entity,
     EntityAnnotation,
     Pointer,
@@ -1793,3 +1794,35 @@ def test_store_items_rejects_a_model_it_cannot_insert() -> None:
 
     with pytest.raises(TypeError, match="_NotATable"):
         db.store_items([_NotATable(value=1)])
+
+
+def test_body_format_is_added_to_a_database_that_predates_it(tmp_path) -> None:
+    """Opening an older database backfills existing bodies as JATS.
+
+    ``create_all`` never adds a column to a table it already finds, so without
+    the migration a reference written before the column existed would be
+    unreadable. Dropping the column after the write reproduces that database.
+    """
+    path = tmp_path / "legacy.db"
+    db = D3TextDB(path)
+    db.store_reference(
+        Reference(
+            pubmed_id=4242,
+            authors="Doe, J.",
+            title="Legacy article",
+            journal="J. Legacy",
+            volume="1",
+            pages="1-2",
+            year=2000,
+            body="<body><p>Stored before the column existed.</p></body>",
+        )
+    )
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE reference DROP COLUMN body_format")
+    db.engine.dispose()
+
+    reopened = D3TextDB(path)
+
+    stored = reopened.get_article_by_pubmed_id(4242)
+    assert stored is not None
+    assert stored.body_format is BodyFormat.jats

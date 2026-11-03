@@ -35,6 +35,18 @@ class PdfIngestStatus(enum.StrEnum):
     failed = "failed"
 
 
+class BodyFormat(enum.StrEnum):
+    """How a ``Reference.body`` is marked up.
+
+    PMC bodies are JATS fragments the XSL renders; a body recovered from a PDF
+    is already HTML. Nothing can tell them apart by inspection, so the format
+    travels with the row.
+    """
+
+    jats = "jats"
+    html = "html"
+
+
 class SqliteUUID(TypeDecorator[UUID]):
     impl = BINARY(16)
     cache_ok = True
@@ -294,6 +306,7 @@ class Reference(SQLModel, table=True):
     year: int
     abstract: str | None = None
     body: str | None = None
+    body_format: BodyFormat = Field(default=BodyFormat.jats)
 
 
 class PdfIngestJob(SQLModel, table=True):

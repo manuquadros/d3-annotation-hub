@@ -1241,6 +1241,8 @@ export interface components {
         EvidenceItem: {
             /** Body */
             body: string | null;
+            /** Body Error */
+            body_error?: string | null;
             /** Object Pointers */
             object_pointers: components["schemas"]["EvidencePointerItem"][];
             /** Pubmed Id */

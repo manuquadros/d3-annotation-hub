@@ -39,6 +39,7 @@ from .schema import (
     AnnotationSnapshot,
     AnnotationState,
     AnnotatorSnapshot,
+    BodyFormat,
     CuratedAnnotation,
     CuratedAnnotationPointer,
     CuratedAnnotationRelation,
@@ -201,6 +202,7 @@ class D3TextDB:
         )
         SQLModel.metadata.create_all(self.engine)
         self._migrate_fk_on_update_cascade()
+        self._migrate_reference_body_format()
         self._setup_fts()
 
     def __del__(self) -> None:
@@ -292,6 +294,28 @@ class D3TextDB:
         for table in ("pointer", "relation"):
             if self._entity_fk_needs_cascade(table):
                 self._rebuild_table_from_metadata(table)
+
+    def _migrate_reference_body_format(self) -> None:
+        """Add ``reference.body_format`` to databases predating the column.
+
+        ``create_all`` creates missing tables, never missing columns, so a
+        column added to an existing model needs its own step. Every body
+        written before this column existed came from PMC, so the DDL default
+        backfills them all correctly and no separate pass is needed.
+        """
+        with self.engine.begin() as conn:
+            columns = conn.exec_driver_sql(
+                "PRAGMA table_info('reference')"
+            ).fetchall()
+            # PRAGMA columns: cid, name, type, notnull, dflt_value, pk
+            if any(row[1] == "body_format" for row in columns):
+                return
+            column = SQLModel.metadata.tables["reference"].c.body_format
+            sql_type = column.type.compile(self.engine.dialect)
+            conn.exec_driver_sql(
+                "ALTER TABLE reference ADD COLUMN body_format "
+                f"{sql_type} NOT NULL DEFAULT '{BodyFormat.jats.value}'"
+            )
 
     def _entity_fk_needs_cascade(self, table: str) -> bool:
         with self.engine.connect() as conn:

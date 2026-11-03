@@ -3,6 +3,9 @@
 ``Verdict`` reaches the frontend through ``VerdictBody`` in the public API
 schema and ``PdfIngestStatus`` is re-exported from the backend, so the values
 these members render as are a wire contract, not an implementation detail.
+``BodyFormat`` is a stored contract in the same way: the column migration
+writes its default as a SQL literal, which only matches rows written through
+the model while the member renders as its value.
 """
 
 import json
@@ -12,13 +15,15 @@ from pydantic import BaseModel
 from sqlalchemy.dialects import sqlite
 
 from d3textdb.schema import (
+    BodyFormat,
     CurationDecision,
     PdfIngestJob,
     PdfIngestStatus,
+    Reference,
     Verdict,
 )
 
-_MEMBERS = list(Verdict) + list(PdfIngestStatus)
+_MEMBERS = list(Verdict) + list(PdfIngestStatus) + list(BodyFormat)
 
 
 @pytest.mark.parametrize("member", _MEMBERS)
@@ -42,7 +47,8 @@ def test_member_serializes_as_its_bare_value(member):
 @pytest.mark.parametrize(
     ("column", "member"),
     [(CurationDecision.__table__.c.verdict, m) for m in Verdict]
-    + [(PdfIngestJob.__table__.c.status, m) for m in PdfIngestStatus],
+    + [(PdfIngestJob.__table__.c.status, m) for m in PdfIngestStatus]
+    + [(Reference.__table__.c.body_format, m) for m in BodyFormat],
 )
 def test_member_round_trips_through_its_column_as_its_value(column, member):
     dialect = sqlite.dialect()

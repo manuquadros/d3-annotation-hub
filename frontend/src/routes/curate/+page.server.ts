@@ -27,6 +27,7 @@ export interface EvidenceItem {
     pubmed_id: number | null;
     title: string;
     body: string | null;
+    body_error: string | null;
     subject_pointers: EvidencePointerItem[];
     object_pointers: EvidencePointerItem[];
 }

@@ -277,6 +277,13 @@
                                                         : `Ref #${ev.reference_id}`}
                                                     — {ev.title}
                                                 </div>
+                                                {#if ev.body_error}
+                                                    <p
+                                                        class="evidence-unavailable"
+                                                    >
+                                                        {ev.body_error}
+                                                    </p>
+                                                {/if}
                                                 {#each visibleSegs as seg, paraIdx (paraIdx)}
                                                     {@const paraKey = `${refKey}:${paraIdx}`}
                                                     <p
@@ -532,6 +539,12 @@
         line-height: 1.6;
         margin: 0.25rem 0;
         color: #374151;
+    }
+
+    .evidence-unavailable {
+        font-size: 1.3rem;
+        margin: 0.25rem 0;
+        color: #c00;
     }
 
     .evidence-no-context {
