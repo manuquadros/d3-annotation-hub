@@ -13,8 +13,7 @@ frontend.
 - Python 3.13 and [pdm](https://pdm-project.org/)
 - Node.js and [pnpm](https://pnpm.io/) (npm and yarn are blocked by a
   `preinstall` hook)
-- An Ed25519 SSH key pair for token signing, and SSH access to the private
-  `xmlparser` repository
+- An Ed25519 key pair for signing tokens
 
 ## Quick start
 

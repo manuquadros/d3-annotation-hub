@@ -67,9 +67,10 @@ sudo -u annotationhub mkdir -p /opt/annotationhub/.ssh
 Two keys are needed. Both are passphrase-free — the `IdentityFile` directive in
 `~/.ssh/config` selects the right key automatically. ssh-agent is not needed.
 
-`xmlparser` and `d3textdb` are vendored into the repo as git subtrees, so no
-GitHub access is required for them on the server. Only the annotation-hub repo
-itself needs a deploy key.
+`d3textdb` and `apiadapters` are vendored into the repo as git subtrees, and
+`xmlparser` and `manuscribe` are installed from public GitHub repositories over
+HTTPS, so none of the four needs a key. Only the annotation-hub repo itself
+needs a deploy key.
 
 **a) annotation-hub repo key** — used for the initial clone and every subsequent
 `git pull`. Add its public key to the GitHub repo as a deploy key
@@ -123,14 +124,14 @@ sudo chmod 600 /opt/annotationhub/.ssh/d3annotation
 sudo -u annotationhub git clone git@github.com:<org>/annotation-hub.git /opt/annotationhub/app
 ```
 
-`xmlparser` and `d3textdb` are git subtrees and are included in the clone — no
-separate checkout is needed. The repo layout after cloning:
+`d3textdb` and `apiadapters` are git subtrees and are included in the clone —
+no separate checkout is needed. The repo layout after cloning:
 
 ```
 /opt/annotationhub/app/
   backend/        ← WorkingDirectory for the backend service
   d3textdb/       ← git subtree; local path dependency for the backend
-  xmlparser/      ← git subtree; local path dependency for the backend
+  apiadapters/    ← git subtree; local path dependency for the backend
   frontend/
 ```
 

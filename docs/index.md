@@ -23,14 +23,14 @@ The User Guide is not part of this site: it ships inside the application as
 mdsvex pages under `frontend/src/routes/docs/`, so that users reach it without
 leaving the tool. Behaviour changes that users can see belong there.
 
-## Private dependencies
+## Dependencies that are not on PyPI
 
-The backend depends on two packages that are not on PyPI:
+Four of the backend's dependencies come from outside PyPI:
 
-- `d3textdb` — the `d3textdb/` folder in this repository, used directly from
-  the working tree.
-- `xmlparser` — a private repository fetched over SSH at install time. The
-  SSH key must be available to `pdm install`.
+- `d3textdb` and `apiadapters` are git subtrees in this repository, installed
+  as editable path dependencies from `d3textdb/` and `apiadapters/`.
+- `xmlparser` and `manuscribe` are installed straight from public GitHub
+  repositories over HTTPS. No credentials are needed.
 
 ## Building this site
 
