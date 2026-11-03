@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The admin panel's secondary buttons (Manage, Cancel, Edit, Load more, + New Project and the rest) look and behave like Digidive muted buttons again, with their hover and disabled treatment restored; a page-local rule had repainted all 17 as small flat grey text. The project description column keeps its muted text at the row's size.
 - Fix internal database error when deleting an ontology that has associated properties or project assignments.
 - Project managers who also hold the annotator role can now see the annotation queue in the sidebar.
+- Pages no longer stall or error while another user's save is being written: reading the database and writing to it no longer lock each other out.
 
 ### Security
 

@@ -131,6 +131,15 @@ class DuplicateCurieError(Exception):
 # loaders below build one statement per chunk of this many *parameters*.
 _MAX_SQL_VARIABLES = 20000
 
+# How long a connection waits for a lock another writer holds before giving
+# up with SQLITE_BUSY. This is also pysqlite's own connect() default, spelled
+# out so the value is chosen at the engine instead of inherited invisibly.
+# Writes here are single statements that finish in milliseconds, so the wait
+# swallows a queue of them while staying well under the 30s gunicorn worker
+# timeout: a bulk import that holds the lock for minutes still fails fast
+# rather than pinning a web worker behind it.
+_BUSY_TIMEOUT_MS = 5000
+
 # A JSON-ready row of scalars handed to the API layer.
 type Row = dict[str, str | int | None]
 
@@ -195,10 +204,22 @@ class D3TextDB:
                 module=pysqlite3,
             )
 
+        # busy_timeout is per-connection, so it belongs on the connect hook
+        # rather than in one-off setup; it governs writer against writer. WAL
+        # is the other half, and not interchangeable: it is what stops a
+        # writer locking out every reader for the length of its commit, which
+        # the default rollback journal does. journal_mode is a property of
+        # the file, so the in-memory database is left on its own mode.
+        pragmas = (
+            f"pragma foreign_keys=ON; pragma busy_timeout={_BUSY_TIMEOUT_MS};"
+        )
+        if path:
+            pragmas += " pragma journal_mode=WAL;"
+
         event.listen(
             self.engine,
             "connect",
-            lambda dbapi_con, _: dbapi_con.execute("pragma foreign_keys=ON"),
+            lambda dbapi_con, _: dbapi_con.executescript(pragmas),
         )
         SQLModel.metadata.create_all(self.engine)
         self._migrate_fk_on_update_cascade()

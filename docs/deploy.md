@@ -215,6 +215,16 @@ sudo -u annotationhub cp \
     /opt/annotationhub/database-$(date +%F).db
 ```
 
+Stop the backend before taking that copy. The database runs in WAL mode, so a
+running service keeps committed data in a `database.db-wal` file beside it;
+SQLite folds that file back into the database when the last connection closes,
+which `systemctl stop ah-backend` brings about.
+
+**Keep the database on local disk.** WAL coordinates the worker processes
+through shared memory and is not reliable on NFS or other network storage, so
+moving the package directory onto a network mount would break concurrent
+access.
+
 ---
 
 ## 9. Build the frontend
