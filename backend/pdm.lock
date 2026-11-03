@@ -5,7 +5,7 @@
 groups = ["default", "dev"]
 strategy = []
 lock_version = "4.5.1"
-content_hash = "sha256:0dfecc36d19ce2d98ed66477f956867eb2b862675230529c9695b6fb25754e89"
+content_hash = "sha256:767e0a19e636e04effd8707f2930c05dca7453dbf94d360a9c75b0799bbc656a"
 
 [[metadata.targets]]
 requires_python = ">=3.13"
@@ -61,15 +61,18 @@ files = [
 
 [[package]]
 name = "apiadapters"
-version = "0.1.0"
-editable = true
-path = "../apiadapters"
+version = "0.2.0"
+git = "https://github.com/manuquadros/apiadapters.git"
+ref = "v0.2.0"
+revision = "8598a12ebe1d532e4a55c09d98b2a1cb5e3de6d2"
 summary = ""
 dependencies = [
     "cacheout",
     "httpx",
     "lxml",
     "pandas",
+    "pydantic",
+    "tenacity",
     "xmlparser",
 ]
 
@@ -3801,6 +3804,15 @@ dependencies = [
 files = [
     {file = "starlette-1.6.0-py3-none-any.whl", hash = "sha256:a86dd39d14bb45f85a3d18525215a9ef0cfd1f192ac793220e72598c90335f0c"},
     {file = "starlette-1.6.0.tar.gz", hash = "sha256:d4e3ac5e546444960c710297a3c9fc3f7ebae1b7e963f3d36173b49da535be9b"},
+]
+
+[[package]]
+name = "tenacity"
+version = "9.1.4"
+summary = ""
+files = [
+    {file = "tenacity-9.1.4-py3-none-any.whl", hash = "sha256:6095a360c919085f28c6527de529e76a06ad89b23659fa881ae0649b867a9d55"},
+    {file = "tenacity-9.1.4.tar.gz", hash = "sha256:adb31d4c263f2bd041081ab33b498309a57c77f9acf2db65aadf0898179cf93a"},
 ]
 
 [[package]]

@@ -27,10 +27,11 @@ leaving the tool. Behaviour changes that users can see belong there.
 
 Four of the backend's dependencies come from outside PyPI:
 
-- `d3textdb` and `apiadapters` are git subtrees in this repository, installed
-  as editable path dependencies from `d3textdb/` and `apiadapters/`.
-- `xmlparser` and `manuscribe` are installed straight from public GitHub
-  repositories over HTTPS. No credentials are needed.
+- `d3textdb` is a git subtree in this repository, installed as an editable
+  path dependency from `d3textdb/`.
+- `apiadapters`, `xmlparser` and `manuscribe` are installed straight from
+  public GitHub repositories over HTTPS. No credentials are needed.
+  `apiadapters` is pinned to a release tag; the other two track a branch.
 
 ## Building this site
 

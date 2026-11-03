@@ -17,7 +17,7 @@ dependencies = [
   "tokenizers>=0.21.1",
   "uvicorn>=0.34.2",
   "d3textdb",
-  "apiadapters",
+  "apiadapters @ git+https://github.com/manuquadros/apiadapters.git@v0.2.0",
   "xmlparser @ git+https://github.com/manuquadros/xmlparser.git@master",
   "manuscribe @ git+https://github.com/manuquadros/manuscribe.git@main",
   "gunicorn>=25.3.0",
@@ -80,15 +80,14 @@ release = "python scripts/release.py"
 name = "private"
 url = "https://download.pytorch.org/whl/cu124"
 
-# d3textdb and apiadapters are vendored as git subtrees at the repo root and are
-# runtime dependencies of the backend. They are declared as bare names in
-# [project.dependencies] and pointed at the local checkouts here so both dev
-# (`pdm install`) and production (`pdm install --prod`) resolve them offline.
+# d3textdb is vendored as a git subtree at the repo root and is a runtime
+# dependency of the backend. It is declared as a bare name in
+# [project.dependencies] and pointed at the local checkout here so both dev
+# (`pdm install`) and production (`pdm install --prod`) resolve it offline.
 # This uses uv's source table because the project runs on the uv resolver, which
 # cannot expand pdm's ${PROJECT_ROOT} in a PEP 508 file:// URL.
 [tool.uv.sources]
 d3textdb = { path = "../d3textdb", editable = true }
-apiadapters = { path = "../apiadapters", editable = true }
 
 [tool.mypy]
 files = "src"

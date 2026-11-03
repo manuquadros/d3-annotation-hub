@@ -63,8 +63,8 @@ jobs:
           # run steps), so point its cache at the backend's lockfile.
           cache-dependency-path: backend/pdm.lock
 
-      # xmlparser and manuscribe are public GitHub repos fetched over HTTPS;
-      # d3textdb and apiadapters are local path deps tracked in this monorepo.
+      # apiadapters, xmlparser and manuscribe are public GitHub repos fetched
+      # over HTTPS; d3textdb is a local path dep tracked in this monorepo.
       - run: pdm install
 
       # mypy needs no config.toml: it reads the sources, it does not import the
