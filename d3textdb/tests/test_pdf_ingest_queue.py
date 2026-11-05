@@ -1,0 +1,353 @@
+"""The PDF ingest job queue: enqueue, lease, and the terminal transitions."""
+
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlmodel import Session, col, select, update
+
+from d3textdb import D3TextDB
+from d3textdb.schema import (
+    PdfIngestJob,
+    PdfIngestStatus,
+    PdfJobProject,
+    Project,
+    ProjectReference,
+    Reference,
+)
+
+# How long the rival lease is kept waiting on the write lock. It only has
+# to outlast the thread reaching the call, and stay well under the
+# engine's busy_timeout so the wait ends in a claim, not a timeout.
+_LOCK_HOLD_SECONDS = 0.25
+
+
+def _make_db(db: D3TextDB, projects: int = 2) -> D3TextDB:
+    with Session(db.engine) as session:
+        for n in range(1, projects + 1):
+            session.add(Project(name=f"project {n}", required_annotators=1))
+        session.commit()
+    return db
+
+
+@pytest.fixture()
+def db() -> D3TextDB:
+    """An in-memory database holding two projects."""
+    return _make_db(D3TextDB())
+
+
+@pytest.fixture()
+def file_db(tmp_path: Path) -> D3TextDB:
+    """A file-backed database, so threads get connections of their own."""
+    return _make_db(D3TextDB(path=tmp_path / "queue.db"))
+
+
+def _store_reference(db: D3TextDB, title: str = "A parsed article") -> int:
+    return db.store_reference(
+        Reference(
+            authors="Doe, J.",
+            title=title,
+            journal="J. Tests",
+            volume="1",
+            pages="1-2",
+            year=2026,
+        )
+    )
+
+
+def _subscribers(db: D3TextDB, job_id: int) -> set[int]:
+    with Session(db.engine) as session:
+        return set(
+            session.scalars(
+                select(col(PdfJobProject.project_id)).where(
+                    col(PdfJobProject.job_id) == job_id
+                )
+            ).all()
+        )
+
+
+def _linked_projects(db: D3TextDB, reference_id: int) -> set[int]:
+    with Session(db.engine) as session:
+        return set(
+            session.scalars(
+                select(col(ProjectReference.project_id)).where(
+                    col(ProjectReference.reference_id) == reference_id
+                )
+            ).all()
+        )
+
+
+def _reload(db: D3TextDB, job_id: int) -> PdfIngestJob:
+    with Session(db.engine) as session:
+        job = session.get(PdfIngestJob, job_id)
+        assert job is not None
+        return job
+
+
+def _age_lease(db: D3TextDB, job_id: int, age: timedelta) -> None:
+    """Backdate a lease, standing in for a worker that has been wedged."""
+    with Session(db.engine) as session:
+        session.execute(
+            update(PdfIngestJob)
+            .where(col(PdfIngestJob.job_id) == job_id)
+            .values(leased_at=datetime.now(UTC) - age)
+        )
+        session.commit()
+
+
+def _concurrently[T](call, threads: int) -> list[T]:
+    """Run ``call`` in ``threads`` threads released from a common barrier."""
+    barrier = threading.Barrier(threads)
+    results: list[T] = [None] * threads  # type: ignore[list-item]
+
+    def run(slot: int) -> None:
+        barrier.wait()
+        results[slot] = call()
+
+    workers = [
+        threading.Thread(target=run, args=(slot,)) for slot in range(threads)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=30)
+        assert not worker.is_alive()
+    return results
+
+
+def test_enqueue_queues_the_pdf_and_subscribes_the_project(db: D3TextDB):
+    job, created = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+
+    assert created
+    assert job.status is PdfIngestStatus.pending
+    assert job.pdf_sha256 == "sha-a"
+    assert job.source_path == "/staged/a.pdf"
+    assert job.attempts == 0
+    assert _subscribers(db, job.job_id) == {1}
+
+
+def test_enqueueing_the_same_pdf_again_only_subscribes(db: D3TextDB):
+    first, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    second, created = db.enqueue_pdf_job("sha-a", "/staged/again.pdf", 2)
+
+    assert not created
+    assert second.job_id == first.job_id
+    assert _subscribers(db, first.job_id) == {1, 2}
+    with Session(db.engine) as session:
+        assert len(session.scalars(select(PdfIngestJob)).all()) == 1
+
+
+def test_enqueueing_a_finished_pdf_links_the_article_at_once(db: D3TextDB):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    reference_id = _store_reference(db)
+    db.complete_pdf_job(job.job_id, reference_id)
+
+    latecomer, created = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2)
+
+    assert not created
+    assert latecomer.status is PdfIngestStatus.done
+    assert latecomer.reference_id == reference_id
+    assert _linked_projects(db, reference_id) == {1, 2}
+
+
+def test_lease_claims_the_oldest_pending_job(db: D3TextDB):
+    first, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    second, _ = db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
+
+    leased = db.lease_next_pdf_job()
+
+    assert leased is not None
+    assert leased.job_id == first.job_id
+    assert leased.status is PdfIngestStatus.leased
+    assert leased.attempts == 1
+    assert leased.leased_at is not None
+    assert _reload(db, second.job_id).status is PdfIngestStatus.pending
+
+
+def test_lease_returns_none_when_nothing_is_pending(db: D3TextDB):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.lease_next_pdf_job()
+
+    assert db.lease_next_pdf_job() is None
+    assert _reload(db, job.job_id).attempts == 1
+
+
+def test_two_workers_racing_never_take_the_same_job(file_db: D3TextDB):
+    file_db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    file_db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
+
+    leased = _concurrently(file_db.lease_next_pdf_job, threads=2)
+
+    claimed = [job.job_id for job in leased if job is not None]
+    assert sorted(claimed) == [1, 2]
+
+
+def test_a_single_job_is_claimed_by_only_one_of_two_workers(
+    file_db: D3TextDB,
+):
+    job, _ = file_db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+
+    leased = _concurrently(file_db.lease_next_pdf_job, threads=2)
+
+    claimed = [claim for claim in leased if claim is not None]
+    assert len(claimed) == 1
+    assert claimed[0].job_id == job.job_id
+    assert _reload(file_db, job.job_id).attempts == 1
+
+
+def test_a_worker_that_waits_out_a_rival_claims_a_different_job(
+    file_db: D3TextDB,
+):
+    """A lease blocked on the write lock re-reads the queue when it wakes.
+
+    This is what makes the claim safe, and only a single conditional UPDATE
+    has it: a lease that SELECTs its candidate first picks from the snapshot
+    it took before the wait, and in WAL mode that snapshot still shows the row
+    the other worker has meanwhile taken.
+    """
+    file_db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    file_db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
+    claimed: list[PdfIngestJob | None] = []
+    attempting = threading.Event()
+
+    def rival_worker() -> None:
+        attempting.set()
+        claimed.append(file_db.lease_next_pdf_job())
+
+    holder = file_db.engine.connect()
+    holder.execute(  # takes the write lock, uncommitted
+        update(PdfIngestJob)
+        .where(col(PdfIngestJob.job_id) == 1)
+        .values(status=PdfIngestStatus.leased, leased_at=datetime.now(UTC))
+    )
+
+    thread = threading.Thread(target=rival_worker)
+    thread.start()
+    assert attempting.wait(timeout=10)
+    time.sleep(_LOCK_HOLD_SECONDS)
+    holder.commit()
+    holder.close()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+
+    assert len(claimed) == 1
+    assert claimed[0] is not None
+    assert claimed[0].job_id == 2
+
+
+def test_complete_marks_done_and_queues_the_article_for_subscribers(
+    db: D3TextDB,
+):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2)
+    db.lease_next_pdf_job()
+    reference_id = _store_reference(db)
+
+    db.complete_pdf_job(job.job_id, reference_id)
+
+    done = _reload(db, job.job_id)
+    assert done.status is PdfIngestStatus.done
+    assert done.reference_id == reference_id
+    assert done.leased_at is None
+    assert _linked_projects(db, reference_id) == {1, 2}
+
+
+def test_fail_records_the_error_and_releases_the_lease(db: D3TextDB):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.lease_next_pdf_job()
+
+    db.fail_pdf_job(job.job_id, "not a PDF")
+
+    failed = _reload(db, job.job_id)
+    assert failed.status is PdfIngestStatus.failed
+    assert failed.error == "not a PDF"
+    assert failed.leased_at is None
+    assert db.lease_next_pdf_job() is None
+
+
+def test_requeue_returns_the_job_to_the_queue_keeping_its_attempts(
+    db: D3TextDB,
+):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.lease_next_pdf_job()
+    db.fail_pdf_job(job.job_id, "the server blipped")
+
+    db.requeue_pdf_job(job.job_id)
+
+    requeued = _reload(db, job.job_id)
+    assert requeued.status is PdfIngestStatus.pending
+    assert requeued.error is None
+    assert requeued.leased_at is None
+    assert requeued.attempts == 1
+
+    released = db.lease_next_pdf_job()
+    assert released is not None
+    assert released.attempts == 2
+
+
+def test_a_stale_lease_is_reclaimed_exactly_once(db: D3TextDB):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.lease_next_pdf_job()
+    _age_lease(db, job.job_id, timedelta(hours=3))
+
+    assert db.reclaim_stale_leases(timedelta(hours=2)) == 1
+    assert _reload(db, job.job_id).status is PdfIngestStatus.pending
+    assert db.reclaim_stale_leases(timedelta(hours=2)) == 0
+
+
+def test_a_lease_within_the_timeout_is_left_running(db: D3TextDB):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.lease_next_pdf_job()
+    _age_lease(db, job.job_id, timedelta(minutes=30))
+
+    assert db.reclaim_stale_leases(timedelta(hours=2)) == 0
+    assert _reload(db, job.job_id).status is PdfIngestStatus.leased
+
+
+def test_reclaim_leaves_finished_and_pending_jobs_alone(db: D3TextDB):
+    done, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    pending, _ = db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
+    db.lease_next_pdf_job()
+    db.complete_pdf_job(done.job_id, _store_reference(db))
+
+    assert db.reclaim_stale_leases(timedelta(seconds=0)) == 0
+    assert _reload(db, done.job_id).status is PdfIngestStatus.done
+    assert _reload(db, pending.job_id).status is PdfIngestStatus.pending
+
+
+def test_two_reclaims_racing_requeue_a_stale_lease_once(file_db: D3TextDB):
+    job, _ = file_db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    file_db.lease_next_pdf_job()
+    _age_lease(file_db, job.job_id, timedelta(hours=3))
+
+    counts = _concurrently(
+        lambda: file_db.reclaim_stale_leases(timedelta(hours=2)), threads=2
+    )
+
+    assert sorted(counts) == [0, 1]
+
+
+def test_listing_a_project_returns_its_jobs_oldest_first(db: D3TextDB):
+    first, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    second, _ = db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
+    other, _ = db.enqueue_pdf_job("sha-c", "/staged/c.pdf", 2)
+
+    assert [job.job_id for job in db.list_pdf_jobs_for_project(1)] == [
+        first.job_id,
+        second.job_id,
+    ]
+    assert [job.job_id for job in db.list_pdf_jobs_for_project(2)] == [
+        other.job_id
+    ]
+
+
+def test_archiving_a_project_drops_its_subscription_only(db: D3TextDB):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2)
+
+    db.archive_project(1)
+
+    assert db.list_pdf_jobs_for_project(1) == []
+    assert [j.job_id for j in db.list_pdf_jobs_for_project(2)] == [job.job_id]

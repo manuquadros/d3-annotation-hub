@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from d3textdb import ParsedOntology, ParsedProperty, ParsedTriple
@@ -7,6 +7,7 @@ from d3textdb.schema import (
     AnnotationSnapshot,
     AnnotationState,
     EntityAnnotation,
+    PdfIngestJob,
     Pointer,
     Reference,
     ReferenceAnnotation,
@@ -370,3 +371,29 @@ def mark_annotation_incomplete(
                 )
             )
         session.commit()
+
+
+def enqueue_pdf_job(
+    pdf_sha256: str, source_path: str, project_id: int
+) -> tuple[PdfIngestJob, bool]:
+    return annodb.enqueue_pdf_job(pdf_sha256, source_path, project_id)
+
+
+def lease_next_pdf_job() -> PdfIngestJob | None:
+    return annodb.lease_next_pdf_job()
+
+
+def complete_pdf_job(job_id: int, reference_id: int) -> None:
+    annodb.complete_pdf_job(job_id, reference_id)
+
+
+def fail_pdf_job(job_id: int, error: str) -> None:
+    annodb.fail_pdf_job(job_id, error)
+
+
+def requeue_pdf_job(job_id: int) -> None:
+    annodb.requeue_pdf_job(job_id)
+
+
+def reclaim_stale_leases(older_than: timedelta) -> int:
+    return annodb.reclaim_stale_leases(older_than)

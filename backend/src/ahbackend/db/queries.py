@@ -6,6 +6,7 @@ from d3textdb.schema import (
     EntityAnnotation,
     Ontology,
     OntologyProperty,
+    PdfIngestJob,
     Pointer,
     Project,
     ProjectReference,
@@ -480,3 +481,7 @@ def get_curated_annotation(
     if result is None:
         return [], []
     return result.pointers, result.relations
+
+
+def list_pdf_jobs_for_project(project_id: int) -> list[PdfIngestJob]:
+    return annodb.list_pdf_jobs_for_project(project_id)

@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import bcrypt
@@ -50,6 +50,8 @@ from .schema import (
     Name,
     Ontology,
     OntologyProperty,
+    PdfIngestJob,
+    PdfIngestStatus,
     PdfJobProject,
     Pointer,
     Project,
@@ -2969,3 +2971,191 @@ class D3TextDB:
                 )
             ).all()
         return {row.relation_id: row.verdict for row in rows}
+
+    # ------------------------------------------------------------------
+    # PDF ingest queue
+    # ------------------------------------------------------------------
+
+    def enqueue_pdf_job(
+        self, pdf_sha256: str, source_path: str, project_id: int
+    ) -> tuple[PdfIngestJob, bool]:
+        """Queue a PDF for parsing and subscribe ``project_id`` to the result.
+
+        A job whose parse already finished links its reference into the
+        project here, since no later event will: the worker links the
+        subscribers it can see when it commits ``done``, and this
+        subscription arrived after that.
+
+        :param pdf_sha256: Hash of the *source* bytes, which is the identity
+            of the job; OCR output is non-deterministic, so the render cannot
+            be hashed.
+        :return: The job, and whether this call is what created it.
+        """
+        with Session(self.engine, expire_on_commit=False) as session:
+            job_id = session.scalar(
+                insert(PdfIngestJob)
+                .values(pdf_sha256=pdf_sha256, source_path=source_path)
+                .on_conflict_do_nothing(index_elements=["pdf_sha256"])
+                .returning(col(PdfIngestJob.job_id))
+            )
+            created = job_id is not None
+            job = (
+                session.get(PdfIngestJob, job_id)
+                if job_id is not None
+                else session.scalar(
+                    select(PdfIngestJob).where(
+                        col(PdfIngestJob.pdf_sha256) == pdf_sha256
+                    )
+                )
+            )
+            if job is None:
+                raise RuntimeError(f"PDF job for {pdf_sha256} went missing")
+            session.execute(
+                insert(PdfJobProject)
+                .values(job_id=job.job_id, project_id=project_id)
+                .on_conflict_do_nothing()
+            )
+            if (
+                job.status is PdfIngestStatus.done
+                and job.reference_id is not None
+            ):
+                session.execute(
+                    insert(ProjectReference)
+                    .values(
+                        project_id=project_id, reference_id=job.reference_id
+                    )
+                    .on_conflict_do_nothing()
+                )
+            session.commit()
+            return job, created
+
+    def lease_next_pdf_job(self) -> PdfIngestJob | None:
+        """Claim the oldest pending job for this worker, or return ``None``.
+
+        The claim is one conditional UPDATE rather than a read followed by a
+        write: SQLite serializes the two statements, so a second worker racing
+        for the queue re-runs the subquery against the first one's result and
+        picks a different row or none at all.
+        """
+        oldest_pending = (
+            select(col(PdfIngestJob.job_id))
+            .where(col(PdfIngestJob.status) == PdfIngestStatus.pending)
+            .order_by(col(PdfIngestJob.created_at), col(PdfIngestJob.job_id))
+            .limit(1)
+            .scalar_subquery()
+        )
+        with Session(self.engine, expire_on_commit=False) as session:
+            job_id = session.scalar(
+                update(PdfIngestJob)
+                .where(col(PdfIngestJob.job_id) == oldest_pending)
+                .values(
+                    status=PdfIngestStatus.leased,
+                    leased_at=datetime.now(UTC),
+                    attempts=col(PdfIngestJob.attempts) + 1,
+                )
+                .returning(col(PdfIngestJob.job_id))
+            )
+            if job_id is None:
+                return None
+            job = session.get(PdfIngestJob, job_id)
+            session.commit()
+            return job
+
+    def complete_pdf_job(self, job_id: int, reference_id: int) -> None:
+        """Record a finished parse and queue its article in every subscriber.
+
+        The link-up shares a transaction with the status change so a project
+        subscribing concurrently cannot fall between the two: it is either
+        already visible here, or it reads ``done`` and links itself.
+        """
+        with Session(self.engine) as session:
+            session.execute(
+                update(PdfIngestJob)
+                .where(col(PdfIngestJob.job_id) == job_id)
+                .values(
+                    status=PdfIngestStatus.done,
+                    reference_id=reference_id,
+                    leased_at=None,
+                    error=None,
+                )
+            )
+            subscribers = session.scalars(
+                select(col(PdfJobProject.project_id)).where(
+                    col(PdfJobProject.job_id) == job_id
+                )
+            ).all()
+            for project_id in subscribers:
+                session.execute(
+                    insert(ProjectReference)
+                    .values(project_id=project_id, reference_id=reference_id)
+                    .on_conflict_do_nothing()
+                )
+            session.commit()
+
+    def fail_pdf_job(self, job_id: int, error: str) -> None:
+        """Record a parse that will not be retried."""
+        with Session(self.engine) as session:
+            session.execute(
+                update(PdfIngestJob)
+                .where(col(PdfIngestJob.job_id) == job_id)
+                .values(
+                    status=PdfIngestStatus.failed, error=error, leased_at=None
+                )
+            )
+            session.commit()
+
+    def requeue_pdf_job(self, job_id: int) -> None:
+        """Return a job to the queue for another attempt.
+
+        ``attempts`` is left alone: the lease counts the tries, so clearing it
+        here would let a job that fails on every attempt cycle forever.
+        """
+        with Session(self.engine) as session:
+            session.execute(
+                update(PdfIngestJob)
+                .where(col(PdfIngestJob.job_id) == job_id)
+                .values(
+                    status=PdfIngestStatus.pending, leased_at=None, error=None
+                )
+            )
+            session.commit()
+
+    def reclaim_stale_leases(self, older_than: timedelta) -> int:
+        """Requeue leases held longer than ``older_than``, whose worker died.
+
+        ``older_than`` must exceed the worst case a parse can legitimately
+        take, or a reclaim hands a still-running document to a second worker.
+
+        :return: How many leases were reclaimed.
+        """
+        cutoff = datetime.now(UTC) - older_than
+        with Session(self.engine) as session:
+            reclaimed = session.scalars(
+                update(PdfIngestJob)
+                .where(
+                    col(PdfIngestJob.status) == PdfIngestStatus.leased,
+                    col(PdfIngestJob.leased_at) < cutoff,
+                )
+                .values(status=PdfIngestStatus.pending, leased_at=None)
+                .returning(col(PdfIngestJob.job_id))
+            ).all()
+            session.commit()
+            return len(reclaimed)
+
+    def list_pdf_jobs_for_project(self, project_id: int) -> list[PdfIngestJob]:
+        """Return every PDF ingest job the project is subscribed to."""
+        with Session(self.engine) as session:
+            return list(
+                session.scalars(
+                    select(PdfIngestJob)
+                    .join(
+                        PdfJobProject,
+                        col(PdfJobProject.job_id) == PdfIngestJob.job_id,
+                    )
+                    .where(col(PdfJobProject.project_id) == project_id)
+                    .order_by(
+                        col(PdfIngestJob.created_at),
+                        col(PdfIngestJob.job_id),
+                    )
+                ).all()
+            )
