@@ -1,0 +1,303 @@
+"""The PDF ingest worker's loop, with the OCR seam faked.
+
+No vLLM is ever contacted: every test replaces
+``lightonocr_pdf_to_document`` in the worker's own namespace with a callable
+that returns a parsed document or raises one of manuscribe's typed errors.
+Shared ``db``/``make_project`` fixtures live in ``conftest.py``.
+"""
+
+import httpx
+import pytest
+from d3textdb import D3TextDB
+from d3textdb.schema import BodyFormat, PdfIngestStatus, Reference
+from manuscribe import (
+    OcrResponseError,
+    OcrUnavailableError,
+    ParsedDocument,
+    PdfInputError,
+)
+from manuscribe.pipeline import OcrModel
+from sqlalchemy import text
+from sqlmodel import Session
+
+import ahbackend.db.operations as operations_module
+import ahbackend.db.queries as queries_module
+from ahbackend import pdf_worker
+from ahbackend.db import operations, queries
+
+_SHA = "sha-of-the-pdf"
+_ABSTRACT = "<p>We show that the enzyme is present.</p>"
+_METADATA = (
+    "<details class='metadata'>\n<summary>Metadata</summary>\n</details>"
+)
+_BODY = "<h2>Methods</h2>\n<p>We looked for the enzyme.</p>"
+
+
+def _document(
+    abstract: str = _ABSTRACT, metadata: str = "", doi: str | None = "10.1/xyz"
+) -> ParsedDocument:
+    """A ``ParsedDocument`` shaped like the shell manuscribe assembles."""
+    section = (
+        f"{pdf_worker._ABSTRACT_OPEN}\n{abstract}\n{pdf_worker._ABSTRACT_CLOSE}"
+        if abstract
+        else ""
+    )
+    html = (
+        '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        "<title>A parsed article</title>\n"
+        "<style>body { font-family: Georgia, serif; }</style>\n</head>\n"
+        "<body>\n<header>\n  <h1>A parsed article</h1>\n"
+        "  <p>Doe, J.</p>\n</header>\n"
+        f"{section}\n{metadata}\n"
+        f'<div class="body">\n{_BODY}\n</div>\n</body>\n</html>'
+    )
+    return ParsedDocument(
+        html=html, title="A parsed article", byline="Doe, J.", doi=doi
+    )
+
+
+class _FakeOcr(OcrModel):
+    """A connection bundle that contacts nothing, counting pool rebuilds.
+
+    A real ``OcrModel`` because ``ahbackend`` is beartyped at runtime; its
+    client is never used, since every parse is faked. ``failing`` makes
+    :meth:`reconnect` raise as the real one does while the server is down.
+    """
+
+    def __init__(self, failing: bool = False) -> None:
+        super().__init__(
+            client=httpx.Client(),
+            base_url="http://ocr.invalid/v1",
+            model="fake",
+        )
+        self.reconnects = 0
+        self.failing = failing
+
+    def reconnect(self) -> OcrModel:
+        self.reconnects += 1
+        if self.failing:
+            raise OcrUnavailableError("still unreachable")
+        return self
+
+
+@pytest.fixture()
+def queued(db, make_project):
+    """A project with one pending job, and the project's id."""
+    project_id = make_project()
+    operations.enqueue_pdf_job(_SHA, "/staged/a.pdf", project_id)
+    return project_id
+
+
+def _run(monkeypatch, ocr, outcome) -> bool:
+    """One pass of the loop, with the parse replaced by ``outcome``."""
+
+    def _parse(pdf_path, *, ocr=None, encode_image=None):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+    return pdf_worker.run_once(ocr)
+
+
+def _job(project_id: int):
+    return queries.list_pdf_jobs_for_project(project_id)[0]
+
+
+def _stored(db, project_id: int) -> Reference:
+    job = _job(project_id)
+    assert job.reference_id is not None
+    with Session(db.engine) as session:
+        ref = session.get(Reference, job.reference_id)
+    assert ref is not None
+    return ref
+
+
+class TestAParsedDocument:
+    def test_the_abstract_is_stored_apart_from_the_body(
+        self, queued, db, monkeypatch
+    ):
+        """Offsets are scoped per field, so the two cannot share a string."""
+        _run(monkeypatch, _FakeOcr(), _document())
+
+        ref = _stored(db, queued)
+        assert ref.abstract == _ABSTRACT
+        assert ref.body is not None
+        assert _ABSTRACT not in ref.body
+        assert _BODY in ref.body
+
+    def test_the_metadata_panel_stays_with_the_body(
+        self, queued, db, monkeypatch
+    ):
+        _run(monkeypatch, _FakeOcr(), _document(metadata=_METADATA))
+
+        ref = _stored(db, queued)
+        assert ref.abstract == _ABSTRACT
+        assert ref.body is not None
+        assert _METADATA in ref.body
+
+    def test_a_document_with_no_abstract_stores_none(
+        self, queued, db, monkeypatch
+    ):
+        _run(monkeypatch, _FakeOcr(), _document(abstract=""))
+
+        ref = _stored(db, queued)
+        assert ref.abstract is None
+        assert ref.body is not None
+        assert _BODY in ref.body
+
+    def test_the_body_is_stored_as_html_not_jats(self, queued, db, monkeypatch):
+        """A body marked JATS is fed to the XSL and renders as nothing."""
+        _run(monkeypatch, _FakeOcr(), _document())
+
+        assert _stored(db, queued).body_format is BodyFormat.html
+
+    def test_bibliographic_fields_a_pdf_lacks_are_left_empty(
+        self, queued, db, monkeypatch
+    ):
+        """A PDF has no journal, volume, pages or year to report."""
+        _run(monkeypatch, _FakeOcr(), _document())
+
+        ref = _stored(db, queued)
+        assert (ref.journal, ref.volume, ref.pages, ref.year) == ("", "", "", 0)
+        assert ref.authors == "Doe, J."
+        assert ref.title == "A parsed article"
+        assert ref.doi == "10.1/xyz"
+
+    def test_the_article_joins_the_project_queue(self, queued, db, monkeypatch):
+        assert _run(monkeypatch, _FakeOcr(), _document())
+
+        job = _job(queued)
+        assert job.status is PdfIngestStatus.done
+        assert [r.reference_id for r in db.list_project_references(queued)] == [
+            job.reference_id
+        ]
+
+
+class TestRetryClassification:
+    def test_a_corrupt_pdf_fails_without_a_retry(self, queued, monkeypatch):
+        """Retrying bad bytes just re-burns the GPU on the same failure."""
+        assert _run(monkeypatch, _FakeOcr(), PdfInputError("not a PDF"))
+
+        job = _job(queued)
+        assert job.status is PdfIngestStatus.failed
+        assert job.attempts == 1
+
+    def test_a_garbled_response_is_retried_then_failed(
+        self, queued, monkeypatch
+    ):
+        ocr = _FakeOcr()
+        assert not _run(monkeypatch, ocr, OcrResponseError("garbled"))
+        assert _job(queued).status is PdfIngestStatus.pending
+
+        assert _run(monkeypatch, ocr, OcrResponseError("garbled"))
+        job = _job(queued)
+        assert job.status is PdfIngestStatus.failed
+        assert job.attempts == 2
+
+    def test_an_unreachable_server_is_retried_without_a_cap(
+        self, queued, monkeypatch
+    ):
+        """The document is fine; only the server is not."""
+        ocr = _FakeOcr()
+        for _ in range(4):
+            assert not _run(monkeypatch, ocr, OcrUnavailableError("down"))
+
+        job = _job(queued)
+        assert job.status is PdfIngestStatus.pending
+        assert job.attempts == 4
+
+    def test_a_persistent_outage_rebuilds_the_connection_pool(
+        self, queued, monkeypatch
+    ):
+        """A restarted vLLM leaves the pooled sockets dead."""
+        ocr = _FakeOcr()
+        _run(monkeypatch, ocr, OcrUnavailableError("down"))
+        assert ocr.reconnects == 0
+
+        _run(monkeypatch, ocr, OcrUnavailableError("down"))
+        assert ocr.reconnects == 1
+
+    def test_a_reconnect_that_fails_leaves_the_job_queued(
+        self, queued, monkeypatch
+    ):
+        """The server being down is already what is being retried."""
+        ocr = _FakeOcr(failing=True)
+        _run(monkeypatch, ocr, OcrUnavailableError("down"))
+        assert not _run(monkeypatch, ocr, OcrUnavailableError("down"))
+
+        assert ocr.reconnects == 1
+        assert _job(queued).status is PdfIngestStatus.pending
+
+    def test_the_job_records_the_original_cause(self, queued, monkeypatch):
+        """The typed error names the stage; its cause names the fault."""
+        exc = PdfInputError("could not render the PDF")
+        exc.__cause__ = ValueError("page 3 has no content stream")
+
+        _run(monkeypatch, _FakeOcr(), exc)
+
+        assert _job(queued).error == "page 3 has no content stream"
+
+    def test_a_document_that_will_not_map_fails_the_job(
+        self, queued, monkeypatch
+    ):
+        """A defect here must not wedge the queue behind a restart loop."""
+        broken = ParsedDocument(
+            html="<p>no shell at all</p>", title="t", byline="b", doi=None
+        )
+
+        assert _run(monkeypatch, _FakeOcr(), broken)
+        assert _job(queued).status is PdfIngestStatus.failed
+
+    def test_an_empty_queue_asks_the_caller_to_wait(self, db, monkeypatch):
+        assert not _run(monkeypatch, _FakeOcr(), _document())
+
+
+class TestSplitDocument:
+    def test_html_that_is_not_the_document_shell_is_rejected(self):
+        """Storing it whole would repeat the abstract inside the body."""
+        with pytest.raises(ValueError, match="shell"):
+            pdf_worker.split_document("<p>just a paragraph</p>")
+
+
+def test_another_writer_commits_while_a_parse_is_in_flight(
+    tmp_path, monkeypatch
+):
+    """The parse has to run with no transaction open.
+
+    SQLite takes one writer at a time even under WAL, so a transaction held
+    across the minutes a document costs would make every other writer — both
+    gunicorn workers serving annotation saves — burn its busy timeout and
+    fail with "database is locked".
+    """
+    file_db = D3TextDB(path=tmp_path / "queue.db")
+    monkeypatch.setattr(operations_module, "annodb", file_db)
+    monkeypatch.setattr(queries_module, "annodb", file_db)
+    project_id = file_db.create_project("Locking", required_annotators=1)
+    file_db.enqueue_pdf_job(_SHA, str(tmp_path / "a.pdf"), project_id)
+
+    def _parse(pdf_path, *, ocr=None, encode_image=None):
+        with file_db.engine.connect() as conn:
+            # Far below the engine's own busy timeout, so a lock still held
+            # here fails this insert in a moment rather than stalling the
+            # suite for the full wait.
+            conn.execute(text("pragma busy_timeout = 500"))
+            conn.execute(
+                text(
+                    "insert into project (name, required_annotators) "
+                    "values ('a concurrent save', 2)"
+                )
+            )
+            conn.commit()
+        return _document()
+
+    monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+    assert pdf_worker.run_once(_FakeOcr())
+
+    with file_db.engine.connect() as conn:
+        names = set(conn.execute(text("select name from project")).scalars())
+    assert names == {"Locking", "a concurrent save"}
+    assert (
+        file_db.list_pdf_jobs_for_project(project_id)[0].status
+        is PdfIngestStatus.done
+    )

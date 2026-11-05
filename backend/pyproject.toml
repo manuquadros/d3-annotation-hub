@@ -65,6 +65,7 @@ dev = [
 
 [tool.pdm.scripts]
 dev = "python scripts/run.py"
+worker = "python -m ahbackend.pdf_worker"
 lint = "ruff check ."
 fmt = "ruff format ."
 fmt-check = "ruff format --check ."

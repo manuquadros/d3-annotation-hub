@@ -32,10 +32,20 @@ with pathlib.Path("config.toml").open(mode="r") as cfg:
         "D3HUB_PKPATH"
     ) or os.getenv("D3HUB_PKPATH")
     # Uploaded PDFs outlive the request that staged them — the ingest worker
-    # reads them back later — so they cannot go to a temp file.
-    PDF_STAGING_DIR: pathlib.Path = pathlib.Path(
-        config.value.get("pdf_import", {}).get("staging_dir", "pdf_staging")
-    ).expanduser()
+    # reads them back later — so they cannot go to a temp file. Resolved here
+    # because the path is written into a job row that a *different* process,
+    # with its own working directory, reads back: a relative one would send
+    # the worker looking somewhere the API never wrote.
+    PDF_STAGING_DIR: pathlib.Path = (
+        pathlib.Path(
+            config.value.get("pdf_import", {}).get("staging_dir", "pdf_staging")
+        )
+        .expanduser()
+        .resolve()
+    )
+    # Optional at import because the API and the test suite load this module
+    # with no OCR server in reach; the worker refuses to start without it.
+    VLLM_URL: str | None = config.value.get("pdf_import", {}).get("vllm_url")
 
 if PK_PATH is None:
     raise RuntimeError(

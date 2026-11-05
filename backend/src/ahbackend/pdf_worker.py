@@ -1,0 +1,214 @@
+"""The background process that drains the PDF ingest queue.
+
+A process of its own rather than a task in the API's lifespan: the API runs
+under gunicorn with two workers, so a lifespan task would start twice and both
+copies would contend for the one GPU.
+"""
+
+import contextlib
+import logging
+import time
+from datetime import timedelta
+
+from d3textdb.schema import BodyFormat, Reference
+from manuscribe import (
+    ImageSink,
+    ManuscribeError,
+    OcrUnavailableError,
+    ParsedDocument,
+    PdfInputError,
+    lightonocr_pdf_to_document,
+    load_ocr_model,
+)
+from manuscribe.pipeline import OcrModel
+
+from ahbackend.config import VLLM_URL
+from ahbackend.db.operations import (
+    complete_pdf_job,
+    fail_pdf_job,
+    lease_next_pdf_job,
+    reclaim_stale_leases,
+    requeue_pdf_job,
+    store_reference,
+)
+from ahbackend.utils import persisted_id
+
+_log = logging.getLogger(__name__)
+
+# How long to wait before looking at the queue again, whether it was empty or
+# the job that was leased went back.
+_IDLE_SECONDS = 5.0
+
+# A garbled response is usually transient, but may be a genuine defect; the cap
+# turns the second kind into a failed job a manager can see instead of a loop
+# that re-burns the GPU forever.
+_MAX_RESPONSE_ATTEMPTS = 2
+
+# Must exceed the worst case a parse can legitimately take, or the reclaim
+# hands a document another worker is still parsing to this one.
+_STALE_LEASE = timedelta(hours=2)
+
+_HEADER_END = "</header>\n"
+_BODY_END = "\n</body>"
+_ABSTRACT_OPEN = "<section class='abstract'>"
+_ABSTRACT_CLOSE = "</section>"
+
+
+def split_document(html: str) -> tuple[str | None, str]:
+    """Split manuscribe's standalone document into its abstract and its body.
+
+    An annotation's offsets are scoped to one field or the other
+    (``Pointer.field`` is ``"abstract"`` or ``"body"``), so the two halves
+    cannot be stored as one string. The header is dropped — its title and
+    byline are stored as columns — and everything else, the metadata panel
+    included, stays with the body.
+
+    :raises ValueError: when the HTML is not the shell manuscribe assembles.
+        Falling back to storing the whole document as the body would repeat
+        the abstract inside it and shift every body offset.
+    """
+    start = html.find(_HEADER_END)
+    end = html.rfind(_BODY_END)
+    if start < 0 or end < start:
+        raise ValueError(
+            "parsed document is not wrapped in the expected "
+            "<header>…</body> shell"
+        )
+    content = html[start + len(_HEADER_END) : end].strip()
+    if not content.startswith(_ABSTRACT_OPEN):
+        return None, content
+    close = content.index(_ABSTRACT_CLOSE)
+    abstract = content[len(_ABSTRACT_OPEN) : close].strip()
+    body = content[close + len(_ABSTRACT_CLOSE) :].strip()
+    return abstract or None, body
+
+
+def reference_from(doc: ParsedDocument) -> Reference:
+    """Map a parsed PDF onto the row the annotation queue reads.
+
+    A PDF carries no journal, volume, pages or year and the columns are not
+    nullable, so they are stored empty: an article recovered from a PDF must
+    not display bibliographic data it never had. Filling them from the DOI is
+    a separate piece of work.
+    """
+    abstract, body = split_document(doc.html)
+    return Reference(
+        doi=doc.doi,
+        authors=doc.byline,
+        title=doc.title,
+        journal="",
+        volume="",
+        pages="",
+        year=0,
+        abstract=abstract,
+        body=body,
+        body_format=BodyFormat.html,
+    )
+
+
+def handle_parse_error(
+    ocr: OcrModel, job_id: int, attempts: int, exc: ManuscribeError
+) -> bool:
+    """Fail or requeue a job according to what the parse raised.
+
+    :param attempts: Tries the lease has counted, this one included.
+    :return: Whether the job is settled; ``False`` means it went back.
+    """
+    error = str(exc.__cause__ or exc)
+    if isinstance(exc, PdfInputError):
+        # Permanent: the same bad bytes fail the same way every time, and a
+        # retry only re-burns the GPU on them.
+        fail_pdf_job(job_id, error)
+        return True
+    if isinstance(exc, OcrUnavailableError):
+        if attempts > 1:
+            # A restarted vLLM leaves the pooled sockets dead and the cached
+            # context window stale. A reconnect that fails in turn leaves the
+            # bundle intact, and the server being down is what is already
+            # being retried.
+            with contextlib.suppress(OcrUnavailableError):
+                ocr.reconnect()
+        requeue_pdf_job(job_id)
+        return False
+    # An OcrResponseError, or anything else manuscribe raises at its
+    # boundary: retried, but capped, so a real defect surfaces as a failed
+    # job instead of looping.
+    if attempts >= _MAX_RESPONSE_ATTEMPTS:
+        fail_pdf_job(job_id, error)
+        return True
+    requeue_pdf_job(job_id)
+    return False
+
+
+def run_once(ocr: OcrModel, encode_image: ImageSink | None = None) -> bool:
+    """Lease one job, parse it, and record the outcome.
+
+    The lease, the reference and the completion each commit on their own so
+    that nothing holds SQLite's single write lock across the parse: a
+    transaction open for the minutes a document takes would make every
+    annotation save the API is serving burn its busy timeout and fail.
+
+    :param encode_image: Where manuscribe sends each figure crop. ``None``
+        leaves its default, which inlines them as base64 data URIs.
+    :return: Whether to look for the next job at once. ``False`` means the
+        queue was empty or the job went back, and the caller should wait.
+    """
+    job = lease_next_pdf_job()
+    if job is None:
+        return False
+    job_id = persisted_id(job.job_id)
+    try:
+        doc = lightonocr_pdf_to_document(
+            job.source_path, ocr=ocr, encode_image=encode_image
+        )
+        complete_pdf_job(job_id, store_reference(reference_from(doc)))
+    except ManuscribeError as exc:
+        _log.warning("PDF job %d could not be parsed: %s", job_id, exc)
+        return handle_parse_error(ocr, job_id, job.attempts, exc)
+    except Exception as exc:
+        # A defect on this side is not fixed by retrying, and letting it out
+        # would wedge the queue behind a worker that restarts straight back
+        # into the same document.
+        _log.exception("PDF job %d could not be stored", job_id)
+        fail_pdf_job(job_id, str(exc))
+    return True
+
+
+def run_forever(ocr: OcrModel) -> None:
+    """Drain the queue, one document at a time.
+
+    One at a time deliberately: manuscribe already fans sixteen concurrent
+    page requests per document at the single card, so a second document in
+    flight would only multiply the load on it.
+    """
+    while True:
+        if not run_once(ocr):
+            time.sleep(_IDLE_SECONDS)
+
+
+def main() -> None:
+    """Start the worker, or say why it cannot start."""
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    if VLLM_URL is None:
+        raise SystemExit(
+            "The PDF ingest worker has no OCR server: set vllm_url in the "
+            "[pdf_import] table of config.toml."
+        )
+    # Leases still held at start-up belonged to a worker that died holding
+    # them; nothing else will ever release them.
+    reclaimed = reclaim_stale_leases(_STALE_LEASE)
+    if reclaimed:
+        _log.info(
+            "Requeued %d PDF job(s) left leased by a dead worker", reclaimed
+        )
+    ocr = load_ocr_model(base_url=VLLM_URL)
+    try:
+        run_forever(ocr)
+    finally:
+        ocr.close()
+
+
+if __name__ == "__main__":
+    main()

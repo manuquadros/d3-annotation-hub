@@ -244,6 +244,25 @@ def render_reference_body(ref: Reference) -> str | None:
         ) from e
 
 
+def render_reference_abstract(ref: Reference) -> str | None:
+    """Render a reference abstract as the HTML every view displays, or
+    ``None`` when the reference has no abstract.
+
+    ``body_format`` records the markup of the whole reference, abstract
+    included: an HTML one is display-ready, and running it through the JATS
+    XSL returns something unusable without raising, so the annotator would be
+    handed mangled text with nothing to show anything went wrong.
+    """
+    if not ref.abstract:
+        return None
+    if ref.body_format is BodyFormat.html:
+        return ref.abstract
+    try:
+        return transform_article(ref.abstract)
+    except XMLSyntaxError:
+        return ref.abstract
+
+
 def render_reference_body_or_reason(
     ref: Reference,
 ) -> tuple[str | None, str | None]:
@@ -462,11 +481,7 @@ def fetch_annotation(
 
     ref = reference_annotation.reference
 
-    try:
-        abstract = transform_article(ref.abstract) if ref.abstract else None
-    except XMLSyntaxError:
-        abstract = ref.abstract
-
+    abstract = render_reference_abstract(ref)
     body = render_reference_body(ref)
 
     return ReferenceAnnotationOut.model_validate(
@@ -2095,13 +2110,7 @@ def annotator_snapshots(
         )
         for s in snapshots
     ]
-    abstract_html: str | None = None
-    if ref.abstract:
-        try:
-            abstract_html = transform_article(ref.abstract)
-        except XMLSyntaxError:
-            abstract_html = ref.abstract
-
+    abstract_html = render_reference_abstract(ref)
     body_html = render_reference_body(ref)
 
     curated_ptr_rows, curated_rel_rows = get_curated_annotation(

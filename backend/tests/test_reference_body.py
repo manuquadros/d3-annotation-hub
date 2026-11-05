@@ -18,6 +18,7 @@ _PASSWORD = "hunter2-test"
 _PMID = 88888888
 _HTML_BODY = '<div class="page"><p>Recovered from a PDF.</p></div>'
 _JATS_BODY = "<body><sec><p>From PubMed Central.</p></sec></body>"
+_HTML_ABSTRACT = "<p>Recovered from the PDF's front page.</p>"
 
 
 def _exploding_transform(_: str) -> str:
@@ -33,7 +34,9 @@ def ctx(db, client):
     project_id = db.create_project("Body Format Project", required_annotators=1)
     db.add_project_member(project_id, user_id, "annotator")
 
-    def _store(body: str, body_format: BodyFormat) -> int:
+    def _store(
+        body: str, body_format: BodyFormat, abstract: str | None = None
+    ) -> int:
         ref_id = db.store_reference(
             Reference(
                 pubmed_id=_PMID,
@@ -43,6 +46,7 @@ def ctx(db, client):
                 volume="1",
                 pages="1-10",
                 year=2024,
+                abstract=abstract,
                 body=body,
                 body_format=body_format,
             )
@@ -93,3 +97,22 @@ def test_unparseable_jats_body_is_reported_not_blanked(ctx, login, monkeypatch):
     r = _fetch(client, login(_EMAIL, _PASSWORD), project_id)
 
     assert r.status_code == 422, r.text
+
+
+def test_html_abstract_is_served_unchanged(ctx, login, monkeypatch):
+    """``body_format`` covers the abstract too.
+
+    The XSL returns something unusable for markup it was not written for
+    without raising, so an HTML abstract put through it reaches the annotator
+    mangled and with nothing to say so.
+    """
+    client, store = ctx
+    project_id = store(_HTML_BODY, BodyFormat.html, abstract=_HTML_ABSTRACT)
+    monkeypatch.setattr(
+        api_module, "transform_article", lambda _: "<p>mangled</p>"
+    )
+
+    r = _fetch(client, login(_EMAIL, _PASSWORD), project_id)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["reference"]["abstract"] == _HTML_ABSTRACT
