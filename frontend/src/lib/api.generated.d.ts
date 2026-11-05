@@ -787,6 +787,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/pdf-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Project Pdf Jobs
+         * @description Report the PDF ingest jobs this project is waiting on.
+         */
+        get: operations["get_project_pdf_jobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/pdfs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Project Pdfs
+         * @description Stage uploaded PDFs and queue each one for the ingest worker.
+         *
+         *     Returns once the files are on disk; each article joins the project's
+         *     annotation queue as the worker finishes it, not when the batch does. A PDF
+         *     the worker already parsed is linked into the project immediately, and one
+         *     whose parse failed is returned to the queue for another attempt.
+         */
+        post: operations["upload_project_pdfs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/properties": {
         parameters: {
             query?: never;
@@ -1105,6 +1150,11 @@ export interface components {
             /** File */
             file: string;
         };
+        /** Body_upload_project_pdfs */
+        Body_upload_project_pdfs: {
+            /** Files */
+            files: string[];
+        };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
             /** Current Password */
@@ -1345,6 +1395,21 @@ export interface components {
             total: number;
             /** Triples */
             triples: components["schemas"]["OntologyTripleOut"][];
+        };
+        /**
+         * PdfIngestStatus
+         * @enum {string}
+         */
+        PdfIngestStatus: "pending" | "leased" | "done" | "failed";
+        /** PdfJobOut */
+        PdfJobOut: {
+            /** Error */
+            error: string | null;
+            /** Job Id */
+            job_id: number;
+            /** Reference Id */
+            reference_id: number | null;
+            status: components["schemas"]["PdfIngestStatus"];
         };
         /**
          * PointerIn
@@ -1755,6 +1820,17 @@ export interface components {
         UpdateCurieRequest: {
             /** New Curie */
             new_curie: string;
+        };
+        /** UploadPdfsResponse */
+        UploadPdfsResponse: {
+            /** Already Parsed */
+            already_parsed: number;
+            /** Already Queued */
+            already_queued: number;
+            /** Queued */
+            queued: number;
+            /** Rejected */
+            rejected: string[];
         };
         /**
          * User
@@ -3361,6 +3437,80 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_pdf_jobs: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: number;
+            };
+            cookie?: {
+                auth_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PdfJobOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_project_pdfs: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: number;
+            };
+            cookie?: {
+                auth_token?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_project_pdfs"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadPdfsResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

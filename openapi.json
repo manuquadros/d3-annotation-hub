@@ -230,6 +230,23 @@
         "title": "Body_peek_ontology",
         "type": "object"
       },
+      "Body_upload_project_pdfs": {
+        "properties": {
+          "files": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "Body_upload_project_pdfs",
+        "type": "object"
+      },
       "ChangePasswordRequest": {
         "properties": {
           "current_password": {
@@ -913,6 +930,57 @@
           "total"
         ],
         "title": "OntologyTriplePage",
+        "type": "object"
+      },
+      "PdfIngestStatus": {
+        "enum": [
+          "pending",
+          "leased",
+          "done",
+          "failed"
+        ],
+        "title": "PdfIngestStatus",
+        "type": "string"
+      },
+      "PdfJobOut": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "integer"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PdfIngestStatus"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "error",
+          "reference_id"
+        ],
+        "title": "PdfJobOut",
         "type": "object"
       },
       "PointerIn": {
@@ -2072,6 +2140,37 @@
           "new_curie"
         ],
         "title": "UpdateCurieRequest",
+        "type": "object"
+      },
+      "UploadPdfsResponse": {
+        "properties": {
+          "already_parsed": {
+            "title": "Already Parsed",
+            "type": "integer"
+          },
+          "already_queued": {
+            "title": "Already Queued",
+            "type": "integer"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "rejected": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rejected",
+            "type": "array"
+          }
+        },
+        "required": [
+          "queued",
+          "already_queued",
+          "already_parsed",
+          "rejected"
+        ],
+        "title": "UploadPdfsResponse",
         "type": "object"
       },
       "User": {
@@ -5519,6 +5618,164 @@
           }
         },
         "summary": "Assign Ontology"
+      }
+    },
+    "/projects/{project_id}/pdf-jobs": {
+      "get": {
+        "description": "Report the PDF ingest jobs this project is waiting on.",
+        "operationId": "get_project_pdf_jobs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PdfJobOut"
+                  },
+                  "title": "Response Get Project Pdf Jobs",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Project Pdf Jobs"
+      }
+    },
+    "/projects/{project_id}/pdfs": {
+      "post": {
+        "description": "Stage uploaded PDFs and queue each one for the ingest worker.\n\nReturns once the files are on disk; each article joins the project's\nannotation queue as the worker finishes it, not when the batch does. A PDF\nthe worker already parsed is linked into the project immediately, and one\nwhose parse failed is returned to the queue for another attempt.",
+        "operationId": "upload_project_pdfs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_project_pdfs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadPdfsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Project Pdfs"
       }
     },
     "/projects/{project_id}/properties": {

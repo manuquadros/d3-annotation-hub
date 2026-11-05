@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Project managers can upload PDFs to a project. Files are accepted and queued for background parsing straight away; uploading the same PDF twice does not parse it twice, one another project already had parsed joins this project's queue at once, and one whose parse failed is retried by uploading it again.
 - Retrieve PubMed abstract when fulltext is not available via PMC.
 - Show a progress bar when importing (potentially large) ontologies.
 - Extract metadata from the ontology file to populate the import fields.

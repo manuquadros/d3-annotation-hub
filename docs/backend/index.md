@@ -22,7 +22,15 @@ access_token_expire_minutes = 15
 algorithm = "EdDSA"
 D3HUB_PKPATH = "~/.ssh/d3annotation"
 cookie_secure = false  # set true in production (HTTPS only)
+
+[pdf_import]
+staging_dir = "pdf_staging"  # where uploaded PDFs wait for the ingest worker
 ```
+
+`staging_dir` may be relative (resolved against the working directory) or
+absolute, and is created on first upload. Uploaded files stay there until the
+worker has parsed them, so the directory must be persistent and have room for
+the batches managers upload.
 
 It also requires an Ed25519 key pair for signing tokens: the private key at
 the path given by `D3HUB_PKPATH` (the environment variable of the same name

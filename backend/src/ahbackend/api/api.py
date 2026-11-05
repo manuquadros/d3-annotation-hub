@@ -1,7 +1,9 @@
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
+import pathlib
 import secrets
 import string
 import tempfile
@@ -20,6 +22,7 @@ from d3textdb.schema import (
     BodyFormat,
     EntityAnnotation,
     Ontology,
+    PdfIngestStatus,
     Pointer,
     Reference,
     ReferenceAnnotation,
@@ -43,6 +46,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from starlette.datastructures import UploadFile as StreamedUpload
 from xkcdpass import xkcd_password as xp
 from xmlparser import (
     XMLSyntaxError,
@@ -50,6 +54,7 @@ from xmlparser import (
 )
 
 from ahbackend import users
+from ahbackend.config import PDF_STAGING_DIR
 from ahbackend.db import UserAuth
 from ahbackend.db.operations import (
     add_project_member,
@@ -64,6 +69,7 @@ from ahbackend.db.operations import (
     delete_ontology,
     delete_user,
     disable_user,
+    enqueue_pdf_job,
     load_entities_bulk,
     load_properties_bulk,
     load_triples_bulk,
@@ -74,6 +80,7 @@ from ahbackend.db.operations import (
     remove_ontology_from_project,
     remove_project_member,
     remove_reference_from_project,
+    requeue_pdf_job,
     save_curated_annotation,
     set_curation_decision,
     set_user_last_project,
@@ -112,6 +119,7 @@ from ahbackend.db.queries import (
     get_user_last_project,
     get_user_project_roles,
     list_ontologies,
+    list_pdf_jobs_for_project,
     list_project_references,
     list_projects,
     list_proposed_entities,
@@ -1609,6 +1617,137 @@ def add_references(
         already_in_project=already_in_project,
         not_found=not_found,
     )
+
+
+MAX_PDF_BYTES = 64 * 1024 * 1024
+MAX_PDF_BATCH_BYTES = 512 * 1024 * 1024
+_PDF_CHUNK = 1024 * 1024
+_PDF_MAGIC = b"%PDF-"
+
+
+class UploadPdfsResponse(BaseModel):
+    queued: int
+    already_queued: int
+    already_parsed: int
+    rejected: list[str]
+
+
+class PdfJobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    job_id: int
+    status: PdfIngestStatus
+    error: str | None
+    reference_id: int | None
+
+
+async def _stage_pdf(
+    file: StreamedUpload, budget: int
+) -> tuple[pathlib.Path, str, int] | None:
+    """Copy an upload into the staging directory under its SHA-256.
+
+    The client-supplied name and content type are not evidence of anything, so
+    the file is identified by its header bytes and measured as it is written.
+    Annotated with Starlette's ``UploadFile`` rather than FastAPI's subclass
+    because that is what the multipart parser actually constructs.
+
+    :param budget: Bytes still available to this batch; the copy is abandoned
+        when either it or the per-file cap is passed.
+    :return: The staged path, hex digest and byte count, or ``None`` if the
+        upload is not a PDF or is too large.
+    """
+    header = await file.read(len(_PDF_MAGIC))
+    if header != _PDF_MAGIC:
+        return None
+
+    PDF_STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    cap = min(MAX_PDF_BYTES, budget)
+    digest = hashlib.sha256()
+    written = 0
+    fd, tmp_path = tempfile.mkstemp(dir=PDF_STAGING_DIR, suffix=".part")
+    complete = False
+    try:
+        with os.fdopen(fd, "wb") as staged:
+            chunk = header
+            while chunk:
+                written += len(chunk)
+                if written > cap:
+                    return None
+                digest.update(chunk)
+                staged.write(chunk)
+                chunk = await file.read(_PDF_CHUNK)
+        complete = True
+    finally:
+        if not complete:
+            os.unlink(tmp_path)
+
+    # Naming the staged copy after the hash — which is also the job key — is
+    # what lets a re-upload restore the bytes at the exact path an existing job
+    # row already points at, however long ago that row was written.
+    sha256 = digest.hexdigest()
+    final = PDF_STAGING_DIR / f"{sha256}.pdf"
+    os.replace(tmp_path, final)
+    return final, sha256, written
+
+
+@app.post("/projects/{project_id}/pdfs")
+async def upload_project_pdfs(
+    project_id: int,
+    files: list[UploadFile],
+    _: Annotated[User, Depends(users.require_manager)],
+) -> UploadPdfsResponse:
+    """Stage uploaded PDFs and queue each one for the ingest worker.
+
+    Returns once the files are on disk; each article joins the project's
+    annotation queue as the worker finishes it, not when the batch does. A PDF
+    the worker already parsed is linked into the project immediately, and one
+    whose parse failed is returned to the queue for another attempt.
+    """
+    if get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    queued = 0
+    already_queued = 0
+    already_parsed = 0
+    rejected: list[str] = []
+    budget = MAX_PDF_BATCH_BYTES
+
+    for file in files:
+        staged = await _stage_pdf(file, budget)
+        if staged is None:
+            rejected.append(file.filename or "")
+            continue
+        path, sha256, written = staged
+        budget -= written
+        job, created = enqueue_pdf_job(sha256, str(path), project_id)
+        if created:
+            queued += 1
+        elif job.status is PdfIngestStatus.failed:
+            requeue_pdf_job(persisted_id(job.job_id))
+            queued += 1
+        elif job.status is PdfIngestStatus.done:
+            already_parsed += 1
+        else:
+            already_queued += 1
+
+    return UploadPdfsResponse(
+        queued=queued,
+        already_queued=already_queued,
+        already_parsed=already_parsed,
+        rejected=rejected,
+    )
+
+
+@app.get("/projects/{project_id}/pdf-jobs")
+def get_project_pdf_jobs(
+    project_id: int,
+    _: Annotated[User, Depends(users.require_manager)],
+) -> list[PdfJobOut]:
+    """Report the PDF ingest jobs this project is waiting on."""
+    return [
+        PdfJobOut.model_validate(job)
+        for job in list_pdf_jobs_for_project(project_id)
+    ]
 
 
 @app.delete("/projects/{project_id}/references/{reference_id}", status_code=204)

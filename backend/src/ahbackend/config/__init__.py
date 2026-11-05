@@ -31,6 +31,11 @@ with pathlib.Path("config.toml").open(mode="r") as cfg:
     PK_PATH: str | None = config.value["authentication"].get(
         "D3HUB_PKPATH"
     ) or os.getenv("D3HUB_PKPATH")
+    # Uploaded PDFs outlive the request that staged them — the ingest worker
+    # reads them back later — so they cannot go to a temp file.
+    PDF_STAGING_DIR: pathlib.Path = pathlib.Path(
+        config.value.get("pdf_import", {}).get("staging_dir", "pdf_staging")
+    ).expanduser()
 
 if PK_PATH is None:
     raise RuntimeError(

@@ -163,8 +163,16 @@ access_token_expire_minutes = 60
 algorithm = "EdDSA"
 D3HUB_PKPATH = "/opt/annotationhub/.ssh/d3annotation"
 cookie_secure = true
+
+[pdf_import]
+staging_dir = "/var/lib/annotationhub/pdf_staging"
 EOF
 ```
+
+`staging_dir` is where uploaded PDFs wait for the ingest worker to parse them,
+so it must be writable by the service user and sized for the batches managers
+upload. Relative paths resolve against the working directory; it defaults to
+`pdf_staging` and is created on first upload.
 
 ---
 
