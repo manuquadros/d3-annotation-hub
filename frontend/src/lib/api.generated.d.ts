@@ -478,6 +478,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/pdf-assets/{pdf_sha256}/{asset}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch Pdf Asset
+         * @description Serve one figure crop carved out of a parsed PDF.
+         *
+         *     Gated like the article it belongs to: the crop is part of the body a
+         *     member reads through ``/reference/``, so anyone who may open the article
+         *     may load its figures and nobody else. The URL carries no project — it is
+         *     written into stored HTML that outlives any one project's interest in the
+         *     file — so the projects are read back from the job the hash keys, and a
+         *     hash no job claims is refused rather than reported as missing.
+         */
+        get: operations["fetch_pdf_asset"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects": {
         parameters: {
             query?: never;
@@ -2795,6 +2822,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProjectRolesResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fetch_pdf_asset: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                pdf_sha256: string;
+                asset: string;
+            };
+            cookie?: {
+                auth_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

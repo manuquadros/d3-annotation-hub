@@ -43,6 +43,17 @@ with pathlib.Path("config.toml").open(mode="r") as cfg:
         .expanduser()
         .resolve()
     )
+    # Figure crops carved out of a parsed PDF. Written by the worker and read
+    # back by the API, which serves them, so — like the staging directory —
+    # it is resolved here rather than left to whichever process got there
+    # first and whatever working directory it was started in.
+    PDF_ASSET_DIR: pathlib.Path = (
+        pathlib.Path(
+            config.value.get("pdf_import", {}).get("asset_dir", "pdf_assets")
+        )
+        .expanduser()
+        .resolve()
+    )
     # Optional at import because the API and the test suite load this module
     # with no OCR server in reach; the worker refuses to start without it.
     VLLM_URL: str | None = config.value.get("pdf_import", {}).get("vllm_url")

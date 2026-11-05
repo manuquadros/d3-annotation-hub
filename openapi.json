@@ -4248,6 +4248,80 @@
         "summary": "Get Project Roles"
       }
     },
+    "/pdf-assets/{pdf_sha256}/{asset}": {
+      "get": {
+        "description": "Serve one figure crop carved out of a parsed PDF.\n\nGated like the article it belongs to: the crop is part of the body a\nmember reads through ``/reference/``, so anyone who may open the article\nmay load its figures and nobody else. The URL carries no project \u2014 it is\nwritten into stored HTML that outlives any one project's interest in the\nfile \u2014 so the projects are read back from the job the hash keys, and a\nhash no job claims is refused rather than reported as missing.",
+        "operationId": "fetch_pdf_asset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pdf_sha256",
+            "required": true,
+            "schema": {
+              "title": "Pdf Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "asset",
+            "required": true,
+            "schema": {
+              "title": "Asset",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Fetch Pdf Asset"
+      }
+    },
     "/projects": {
       "get": {
         "description": "List projects. Superusers see all; other users see only their own.",

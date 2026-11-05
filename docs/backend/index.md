@@ -25,12 +25,19 @@ cookie_secure = false  # set true in production (HTTPS only)
 
 [pdf_import]
 staging_dir = "pdf_staging"  # where uploaded PDFs wait for the ingest worker
+asset_dir = "pdf_assets"     # where the figures cut out of them are kept
 ```
 
 `staging_dir` may be relative (resolved against the working directory) or
 absolute, and is created on first upload. Uploaded files stay there until the
 worker has parsed them, so the directory must be persistent and have room for
 the batches managers upload.
+
+`asset_dir` holds the figure images the worker cuts out of each parsed PDF,
+one sub-directory per source file. The stored article links them rather than
+embedding them, so an article whose images are gone renders without them.
+Both the worker and the API must be pointed at the same directory: the worker
+writes it and the API serves from it.
 
 It also requires an Ed25519 key pair for signing tokens: the private key at
 the path given by `D3HUB_PKPATH` (the environment variable of the same name

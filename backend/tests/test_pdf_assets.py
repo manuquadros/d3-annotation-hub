@@ -1,0 +1,159 @@
+"""Figure crops from a parsed PDF: how they are written and who may read them.
+
+The crops leave ``Reference.body`` as a served path rather than an inline
+base64 blob, and the route that serves them is gated like the article they
+belong to. No vLLM is contacted: the parse is faked in the worker's own
+namespace, as in ``test_pdf_worker.py``. Shared ``db``/``client``/``login``/
+``make_user``/``make_project`` fixtures live in ``conftest.py``.
+"""
+
+import pytest
+from d3textdb.schema import Reference
+from manuscribe import ParsedDocument
+from sqlmodel import Session
+from test_pdf_worker import _FakeOcr
+
+import ahbackend.api.api as api_module
+from ahbackend import pdf_worker
+from ahbackend.db import operations, queries
+
+_SHA = "b" * 64
+_PNG = b"\x89PNG\r\n\x1a\n" + b"crop"
+_MEMBER = ("member@assets.example", "member-secret")
+_OUTSIDER = ("outsider@assets.example", "outsider-secret")
+
+
+def _document(src: str) -> ParsedDocument:
+    """A parsed document whose body holds one figure pointing at ``src``."""
+    html = (
+        '<!DOCTYPE html>\n<html lang="en">\n<head>\n<title>T</title>\n'
+        "</head>\n<body>\n<header>\n  <h1>T</h1>\n</header>\n"
+        f'<div class="body">\n<figure><img src="{src}" alt=""></figure>\n'
+        "</div>\n</body>\n</html>"
+    )
+    return ParsedDocument(html=html, title="T", byline="Doe, J.", doi=None)
+
+
+def _parse_one_figure(pdf_path, *, ocr=None, encode_image=None):
+    """A fake parse that pushes one crop through whatever sink it is given.
+
+    Falls back to manuscribe's own default when handed none, so a body still
+    carrying base64 is what a worker that never wired the sink up produces.
+    """
+    src = (
+        encode_image(_PNG, "image/png")
+        if encode_image is not None
+        else "data:image/png;base64,iVBORw0KGgo="
+    )
+    return _document(src)
+
+
+def _stored_body(db, project_id: int) -> str:
+    job = queries.list_pdf_jobs_for_project(project_id)[0]
+    with Session(db.engine) as session:
+        ref = session.get(Reference, job.reference_id)
+    assert ref is not None and ref.body is not None
+    return ref.body
+
+
+class TestTheSink:
+    def test_a_crop_is_written_under_the_hash_and_served_by_path(
+        self, tmp_path
+    ):
+        """A path, never a data URI: the body is stored and re-sent forever."""
+        src = pdf_worker.asset_sink(tmp_path, _SHA)(_PNG, "image/png")
+
+        assert src == f"/api/pdf-assets/{_SHA}/001.png"
+        assert (tmp_path / _SHA / "001.png").read_bytes() == _PNG
+
+    def test_a_re_parse_drops_the_previous_attempts_surplus_crops(
+        self, tmp_path
+    ):
+        """The counter restarts, so the surplus would never be referenced."""
+        first = pdf_worker.asset_sink(tmp_path, _SHA)
+        first(_PNG, "image/png")
+        first(_PNG, "image/png")
+
+        pdf_worker.asset_sink(tmp_path, _SHA)(_PNG, "image/png")
+
+        assert sorted(p.name for p in (tmp_path / _SHA).iterdir()) == [
+            "001.png"
+        ]
+
+
+class TestTheWorkerWiring:
+    def test_the_stored_body_links_the_crop_instead_of_inlining_it(
+        self, db, make_project, tmp_path, monkeypatch
+    ):
+        project_id = make_project()
+        operations.enqueue_pdf_job(_SHA, "/staged/a.pdf", project_id)
+        monkeypatch.setattr(
+            pdf_worker, "lightonocr_pdf_to_document", _parse_one_figure
+        )
+
+        assert pdf_worker.run_once(_FakeOcr(), tmp_path)
+
+        body = _stored_body(db, project_id)
+        assert f'src="/api/pdf-assets/{_SHA}/001.png"' in body
+        assert "data:" not in body
+
+
+@pytest.fixture()
+def assets(tmp_path, monkeypatch):
+    """Point the asset route at a throwaway directory holding one crop."""
+    monkeypatch.setattr(api_module, "PDF_ASSET_DIR", tmp_path)
+    (tmp_path / _SHA).mkdir()
+    (tmp_path / _SHA / "001.png").write_bytes(_PNG)
+    return tmp_path
+
+
+@pytest.fixture()
+def subscribed(db, make_user, make_project, assets):
+    """A project subscribed to the job, with a member and a non-member."""
+    member_auth = make_user(*_MEMBER)
+    outsider_auth = make_user(*_OUTSIDER)
+    project_id = make_project("Assets", required_annotators=1)
+    db.add_project_member(
+        project_id, db.get_user(_MEMBER[0]).user_id, "annotator"
+    )
+    operations.enqueue_pdf_job(_SHA, "/staged/a.pdf", project_id)
+    return member_auth, outsider_auth
+
+
+class TestServingACrop:
+    def test_a_member_of_a_subscribed_project_gets_the_png(
+        self, subscribed, client
+    ):
+        member_auth, _ = subscribed
+
+        r = client.get(f"/pdf-assets/{_SHA}/001.png", headers=member_auth)
+
+        assert r.status_code == 200, r.text
+        assert r.headers["content-type"] == "image/png"
+        assert r.content == _PNG
+
+    def test_a_user_outside_every_subscribed_project_is_refused(
+        self, subscribed, client
+    ):
+        """Article figures are article content, not public files."""
+        _, outsider_auth = subscribed
+
+        r = client.get(f"/pdf-assets/{_SHA}/001.png", headers=outsider_auth)
+
+        assert r.status_code == 403
+
+    def test_an_unauthenticated_request_is_refused(
+        self, subscribed, anon_client
+    ):
+        assert anon_client.get(f"/pdf-assets/{_SHA}/001.png").status_code == 401
+
+    def test_only_names_the_sink_generates_are_served(
+        self, subscribed, client, assets
+    ):
+        """The segment is a hash and a counter; nothing else reaches a path."""
+        member_auth, _ = subscribed
+        (assets / _SHA / "notes.png").write_bytes(b"not a crop")
+
+        r = client.get(f"/pdf-assets/{_SHA}/notes.png", headers=member_auth)
+
+        assert r.status_code == 404

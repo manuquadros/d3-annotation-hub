@@ -113,6 +113,23 @@ describe("annotateHTMLString mount lifecycle (TICKET-23)", () => {
     });
 });
 
+describe("served figure crops", () => {
+    test("a root-relative crop URL survives sanitization intact", () => {
+        const src = "/api/pdf-assets/" + "b".repeat(64) + "/001.png";
+        const renderer = new ArticleRenderer(
+            elem,
+            `<figure><img src="${src}" alt=""><figcaption>Fig 1.</figcaption></figure>`,
+            "body",
+        );
+
+        renderer.update(Map());
+
+        const img = elem.querySelector("img");
+        expect(img?.getAttribute("src")).toBe(src);
+        expect(elem.querySelector("figcaption")?.textContent).toBe("Fig 1.");
+    });
+});
+
 describe("ArticleRenderer incremental updates (TICKET-23)", () => {
     // A faithful stand-in for ResourceCard: it adopts the extracted fragment
     // into a root of its own, so the container keeps its text between updates

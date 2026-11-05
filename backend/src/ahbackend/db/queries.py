@@ -485,3 +485,7 @@ def get_curated_annotation(
 
 def list_pdf_jobs_for_project(project_id: int) -> list[PdfIngestJob]:
     return annodb.list_pdf_jobs_for_project(project_id)
+
+
+def pdf_job_project_ids(pdf_sha256: str) -> list[int]:
+    return annodb.pdf_job_project_ids(pdf_sha256)

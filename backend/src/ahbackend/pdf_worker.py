@@ -7,8 +7,10 @@ copies would contend for the one GPU.
 
 import contextlib
 import logging
+import shutil
 import time
 from datetime import timedelta
+from pathlib import Path
 
 from d3textdb.schema import BodyFormat, Reference
 from manuscribe import (
@@ -22,7 +24,7 @@ from manuscribe import (
 )
 from manuscribe.pipeline import OcrModel
 
-from ahbackend.config import VLLM_URL
+from ahbackend.config import PDF_ASSET_DIR, VLLM_URL
 from ahbackend.db.operations import (
     complete_pdf_job,
     fail_pdf_job,
@@ -47,6 +49,11 @@ _MAX_RESPONSE_ATTEMPTS = 2
 # Must exceed the worst case a parse can legitimately take, or the reclaim
 # hands a document another worker is still parsing to this one.
 _STALE_LEASE = timedelta(hours=2)
+
+# Root-relative on purpose: the hostname would otherwise be frozen into body
+# HTML that outlives every deployment it was parsed on. The prefix is the
+# SvelteKit proxy route, which is what holds the auth cookie.
+_ASSET_URL_PREFIX = "/api/pdf-assets"
 
 _HEADER_END = "</header>\n"
 _BODY_END = "\n</body>"
@@ -140,7 +147,36 @@ def handle_parse_error(
     return False
 
 
-def run_once(ocr: OcrModel, encode_image: ImageSink | None = None) -> bool:
+def asset_sink(asset_dir: Path, pdf_sha256: str) -> ImageSink:
+    """Return the sink manuscribe writes each figure crop through.
+
+    Crops go to a directory of their own named after the hash the job is
+    keyed on, and the ``<img src>`` manuscribe substitutes is the path that
+    serves them back. Writing the bytes out instead of accepting manuscribe's
+    inline base64 keeps ``Reference.body`` — stored once, shipped on every
+    annotation fetch — free of megabytes of uncacheable payload.
+
+    The directory is emptied first: the counter restarts at one per document,
+    so a re-parse that yields fewer figures than the attempt before it would
+    otherwise leave that attempt's surplus crops behind, unreferenced and
+    unreachable.
+    """
+    document_dir = asset_dir / pdf_sha256
+    shutil.rmtree(document_dir, ignore_errors=True)
+    document_dir.mkdir(parents=True)
+    count = 0
+
+    def encode(image_bytes: bytes, mime: str) -> str:
+        nonlocal count
+        count += 1
+        name = f"{count:03d}.png"
+        (document_dir / name).write_bytes(image_bytes)
+        return f"{_ASSET_URL_PREFIX}/{pdf_sha256}/{name}"
+
+    return encode
+
+
+def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
     """Lease one job, parse it, and record the outcome.
 
     The lease, the reference and the completion each commit on their own so
@@ -148,8 +184,7 @@ def run_once(ocr: OcrModel, encode_image: ImageSink | None = None) -> bool:
     transaction open for the minutes a document takes would make every
     annotation save the API is serving burn its busy timeout and fail.
 
-    :param encode_image: Where manuscribe sends each figure crop. ``None``
-        leaves its default, which inlines them as base64 data URIs.
+    :param asset_dir: Root the job's figure crops are written under.
     :return: Whether to look for the next job at once. ``False`` means the
         queue was empty or the job went back, and the caller should wait.
     """
@@ -159,7 +194,9 @@ def run_once(ocr: OcrModel, encode_image: ImageSink | None = None) -> bool:
     job_id = persisted_id(job.job_id)
     try:
         doc = lightonocr_pdf_to_document(
-            job.source_path, ocr=ocr, encode_image=encode_image
+            job.source_path,
+            ocr=ocr,
+            encode_image=asset_sink(asset_dir, job.pdf_sha256),
         )
         complete_pdf_job(job_id, store_reference(reference_from(doc)))
     except ManuscribeError as exc:
@@ -174,7 +211,7 @@ def run_once(ocr: OcrModel, encode_image: ImageSink | None = None) -> bool:
     return True
 
 
-def run_forever(ocr: OcrModel) -> None:
+def run_forever(ocr: OcrModel, asset_dir: Path) -> None:
     """Drain the queue, one document at a time.
 
     One at a time deliberately: manuscribe already fans sixteen concurrent
@@ -182,7 +219,7 @@ def run_forever(ocr: OcrModel) -> None:
     flight would only multiply the load on it.
     """
     while True:
-        if not run_once(ocr):
+        if not run_once(ocr, asset_dir):
             time.sleep(_IDLE_SECONDS)
 
 
@@ -205,7 +242,7 @@ def main() -> None:
         )
     ocr = load_ocr_model(base_url=VLLM_URL)
     try:
-        run_forever(ocr)
+        run_forever(ocr, PDF_ASSET_DIR)
     finally:
         ocr.close()
 

@@ -6,6 +6,9 @@ that returns a parsed document or raises one of manuscribe's typed errors.
 Shared ``db``/``make_project`` fixtures live in ``conftest.py``.
 """
 
+import pathlib
+import tempfile
+
 import httpx
 import pytest
 from d3textdb import D3TextDB
@@ -31,6 +34,10 @@ _METADATA = (
     "<details class='metadata'>\n<summary>Metadata</summary>\n</details>"
 )
 _BODY = "<h2>Methods</h2>\n<p>We looked for the enzyme.</p>"
+
+# Somewhere for the figure crops to go; a faked parse never writes any, but
+# the worker still prepares the document's directory before it runs.
+_ASSETS = pathlib.Path(tempfile.mkdtemp())
 
 
 def _document(
@@ -97,7 +104,7 @@ def _run(monkeypatch, ocr, outcome) -> bool:
         return outcome
 
     monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
-    return pdf_worker.run_once(ocr)
+    return pdf_worker.run_once(ocr, _ASSETS)
 
 
 def _job(project_id: int):
@@ -292,7 +299,7 @@ def test_another_writer_commits_while_a_parse_is_in_flight(
         return _document()
 
     monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
-    assert pdf_worker.run_once(_FakeOcr())
+    assert pdf_worker.run_once(_FakeOcr(), tmp_path / "assets")
 
     with file_db.engine.connect() as conn:
         names = set(conn.execute(text("select name from project")).scalars())

@@ -166,6 +166,7 @@ cookie_secure = true
 
 [pdf_import]
 staging_dir = "/var/lib/annotationhub/pdf_staging"
+asset_dir = "/var/lib/annotationhub/pdf_assets"
 EOF
 ```
 
@@ -173,6 +174,14 @@ EOF
 so it must be writable by the service user and sized for the batches managers
 upload. Relative paths resolve against the working directory; it defaults to
 `pdf_staging` and is created on first upload.
+
+`asset_dir` is where the figures cut out of those PDFs are kept, one
+sub-directory per source file. It defaults to `pdf_assets`, is created as the
+worker parses, and must be writable by the service user and readable by the
+API process — the worker writes the images and the API serves them. Back it up
+with the database: articles link their figures instead of embedding them, so a
+restored database whose asset directory is missing renders articles without
+their figures.
 
 ---
 

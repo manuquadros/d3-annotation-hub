@@ -7,6 +7,7 @@ import { POST as queueComplete } from "../../routes/api/projects/[id]/queue/+ser
 import { GET as entitySearch } from "../../routes/api/entity/+server";
 import { PUT as lastProject } from "../../routes/api/me/last-project/+server";
 import { DELETE as memberRole } from "../../routes/api/projects/[id]/members/[userId]/[role]/+server";
+import { GET as pdfAsset } from "../../routes/api/pdf-assets/[sha]/[asset]/+server";
 
 function ev(params: Record<string, string>, urlStr: string): RequestEvent {
     return {
@@ -75,6 +76,19 @@ describe("migrated route wiring", () => {
             `${API_BASE_URL}/me/last-project?project_id=a%2Fb`,
         );
         expect(lastCall[1].method).toBe("PUT");
+    });
+
+    it("pdf-asset GET cannot be steered out of the asset endpoint", async () => {
+        stub();
+        await pdfAsset(
+            ev(
+                { sha: "../../token", asset: "../config.toml" },
+                "http://localhost/api/pdf-assets/x/y",
+            ),
+        );
+        expect(lastCall[0]).toBe(
+            `${API_BASE_URL}/pdf-assets/..%2F..%2Ftoken/..%2Fconfig.toml`,
+        );
     });
 
     it("member-role DELETE encodes every path param", async () => {

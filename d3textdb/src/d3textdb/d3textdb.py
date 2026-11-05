@@ -3142,6 +3142,26 @@ class D3TextDB:
             session.commit()
             return len(reclaimed)
 
+    def pdf_job_project_ids(self, pdf_sha256: str) -> list[int]:
+        """Return the projects subscribed to the job for this PDF.
+
+        The subscribers are who may see what the parse produced, so this is
+        what an asset carved out of that PDF is gated on: the asset's URL
+        names the hash and nothing else, and a Reference is shared across
+        every project that asked for the same file.
+        """
+        with Session(self.engine) as session:
+            return list(
+                session.scalars(
+                    select(col(PdfJobProject.project_id))
+                    .join(
+                        PdfIngestJob,
+                        col(PdfIngestJob.job_id) == PdfJobProject.job_id,
+                    )
+                    .where(col(PdfIngestJob.pdf_sha256) == pdf_sha256)
+                ).all()
+            )
+
     def list_pdf_jobs_for_project(self, project_id: int) -> list[PdfIngestJob]:
         """Return every PDF ingest job the project is subscribed to."""
         with Session(self.engine) as session:

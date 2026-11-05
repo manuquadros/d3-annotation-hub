@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import secrets
 import string
 import tempfile
@@ -42,7 +43,7 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -54,7 +55,7 @@ from xmlparser import (
 )
 
 from ahbackend import users
-from ahbackend.config import PDF_STAGING_DIR
+from ahbackend.config import PDF_ASSET_DIR, PDF_STAGING_DIR
 from ahbackend.db import UserAuth
 from ahbackend.db.operations import (
     add_project_member,
@@ -126,6 +127,7 @@ from ahbackend.db.queries import (
     list_proposed_properties,
     list_user_projects,
     list_users,
+    pdf_job_project_ids,
     resolve_stored_reference,
     search_entities,
     search_users,
@@ -1763,6 +1765,46 @@ def get_project_pdf_jobs(
         PdfJobOut.model_validate(job)
         for job in list_pdf_jobs_for_project(project_id)
     ]
+
+
+# A served segment is only ever a job key and a counter the sink generated;
+# both shapes are checked before either reaches the filesystem, so nothing a
+# client sends is ever joined onto a path.
+_PDF_SHA_RE = re.compile(r"[0-9a-f]{64}")
+_PDF_ASSET_RE = re.compile(r"[0-9]{3,}\.png")
+
+
+@app.get("/pdf-assets/{pdf_sha256}/{asset}", response_class=FileResponse)
+def fetch_pdf_asset(
+    pdf_sha256: str,
+    asset: str,
+    current_user: Annotated[User, Depends(users.get_current_active_user)],
+    user_auth: Annotated[UserAuth | None, Depends(users.get_current_user_auth)],
+) -> FileResponse:
+    """Serve one figure crop carved out of a parsed PDF.
+
+    Gated like the article it belongs to: the crop is part of the body a
+    member reads through ``/reference/``, so anyone who may open the article
+    may load its figures and nobody else. The URL carries no project — it is
+    written into stored HTML that outlives any one project's interest in the
+    file — so the projects are read back from the job the hash keys, and a
+    hash no job claims is refused rather than reported as missing.
+    """
+    if not _PDF_SHA_RE.fullmatch(pdf_sha256) or not _PDF_ASSET_RE.fullmatch(
+        asset
+    ):
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if not any(
+        can_access_project(
+            user_auth, get_user_project_roles(current_user.user_id, project_id)
+        )
+        for project_id in pdf_job_project_ids(pdf_sha256)
+    ):
+        raise HTTPException(status_code=403, detail="Access denied")
+    crop = PDF_ASSET_DIR / pdf_sha256 / asset
+    if not crop.is_file():
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return FileResponse(crop, media_type="image/png")
 
 
 @app.delete("/projects/{project_id}/references/{reference_id}", status_code=204)
