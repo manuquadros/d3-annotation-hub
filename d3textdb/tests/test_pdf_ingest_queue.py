@@ -2,6 +2,8 @@
 
 import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -97,24 +99,32 @@ def _age_lease(db: D3TextDB, job_id: int, age: timedelta) -> None:
         session.commit()
 
 
-def _concurrently[T](call, threads: int) -> list[T]:
-    """Run ``call`` in ``threads`` threads released from a common barrier."""
-    barrier = threading.Barrier(threads)
-    results: list[T] = [None] * threads  # type: ignore[list-item]
+def _concurrently[T](call: Callable[[], T], threads: int) -> list[T]:
+    """Run ``call`` in ``threads`` threads released from a common barrier.
 
-    def run(slot: int) -> None:
+    :raises BaseException: re-raised here if a worker thread raised, so a
+        crashed worker fails its test instead of leaving an empty slot the
+        caller would read as a result.
+    """
+    barrier = threading.Barrier(threads, timeout=30)
+
+    def run() -> T:
         barrier.wait()
-        results[slot] = call()
+        return call()
 
-    workers = [
-        threading.Thread(target=run, args=(slot,)) for slot in range(threads)
-    ]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join(timeout=30)
-        assert not worker.is_alive()
-    return results
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futures = [pool.submit(run) for _ in range(threads)]
+        return [future.result() for future in futures]
+
+
+def test_the_helper_re_raises_a_worker_that_crashed() -> None:
+    """Otherwise a dead thread is indistinguishable from an empty result."""
+
+    def explode() -> int:
+        raise RuntimeError("the worker died")
+
+    with pytest.raises(RuntimeError, match="the worker died"):
+        _concurrently(explode, threads=2)
 
 
 def test_enqueue_queues_the_pdf_and_subscribes_the_project(db: D3TextDB):
