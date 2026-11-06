@@ -1,0 +1,276 @@
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, fireEvent, waitFor } from "@testing-library/svelte";
+import {
+    annotateHref,
+    describeUpload,
+    isBatchRunning,
+    toImportSteps,
+    type PdfJob,
+} from "$lib/utils/pdfJobs";
+import { load as pdfPageLoad } from "../../routes/projects/[id]/pdfs/+page.server";
+import PdfImportPage from "../../routes/projects/[id]/pdfs/+page.svelte";
+
+function job(
+    job_id: number,
+    status: PdfJob["status"],
+    extra: Partial<PdfJob> = {},
+): PdfJob {
+    return { job_id, status, error: null, reference_id: null, ...extra };
+}
+
+const BASE_ACCESS = {
+    isAdmin: false,
+    isProjectManager: false,
+    currentProjectId: null as number | null,
+};
+
+type LoadEvent = Parameters<typeof pdfPageLoad>[0];
+
+/** The route's `load` only needs `params` and `parent`. */
+function loadEvent(id: string, access: Partial<typeof BASE_ACCESS>): LoadEvent {
+    return {
+        params: { id },
+        parent: () => Promise.resolve({ ...BASE_ACCESS, ...access }),
+    } as unknown as LoadEvent;
+}
+
+describe("PDF import page — manager gate", () => {
+    test("a manager of this project is let through", async () => {
+        await expect(
+            pdfPageLoad(
+                loadEvent("7", {
+                    isProjectManager: true,
+                    currentProjectId: 7,
+                }),
+            ),
+        ).resolves.toEqual({ projectId: 7 });
+    });
+
+    test("a plain annotator is refused with 403", async () => {
+        await expect(pdfPageLoad(loadEvent("7", {}))).rejects.toMatchObject({
+            status: 403,
+        });
+    });
+
+    test("a manager of another project is refused with 403", async () => {
+        await expect(
+            pdfPageLoad(
+                loadEvent("7", {
+                    isProjectManager: true,
+                    currentProjectId: 9,
+                }),
+            ),
+        ).rejects.toMatchObject({ status: 403 });
+    });
+});
+
+describe("isBatchRunning", () => {
+    test("is running while a job is pending", () => {
+        expect(isBatchRunning([job(1, "done"), job(2, "pending")])).toBe(true);
+    });
+
+    test("is running while a job is leased", () => {
+        expect(isBatchRunning([job(1, "failed"), job(2, "leased")])).toBe(true);
+    });
+
+    test("has stopped once every job is done or failed", () => {
+        expect(isBatchRunning([job(1, "done"), job(2, "failed")])).toBe(false);
+    });
+
+    test("an empty job list is not running", () => {
+        expect(isBatchRunning([])).toBe(false);
+    });
+});
+
+describe("toImportSteps", () => {
+    test("maps each job status onto a progress status", () => {
+        const steps = toImportSteps([
+            job(1, "pending"),
+            job(2, "leased"),
+            job(3, "done"),
+            job(4, "failed"),
+        ]);
+        expect(steps.map((s) => s.status)).toEqual([
+            "pending",
+            "active",
+            "done",
+            "error",
+        ]);
+    });
+
+    test("scores a leased document half done so the bar moves on pickup", () => {
+        const [leased] = toImportSteps([job(2, "leased")]);
+        expect(leased.counts).toEqual({ loaded: 1, total: 2 });
+    });
+});
+
+describe("annotateHref", () => {
+    test("addresses the reference by its ref:-tagged primary key", () => {
+        expect(annotateHref(3, 42)).toBe("/?ref=ref%3A42&project=3");
+    });
+});
+
+describe("describeUpload", () => {
+    test("names every rejected file", () => {
+        expect(
+            describeUpload({
+                queued: 1,
+                already_queued: 0,
+                already_parsed: 0,
+                rejected: ["notes.txt"],
+            }),
+        ).toContain("notes.txt");
+    });
+});
+
+function json(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+    });
+}
+
+let fetchMock: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    fetchMock = vi.fn(() => Promise.resolve(json([])));
+    vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+});
+
+/** Let the pending poll promises settle without advancing the 2s timer. */
+async function settle(): Promise<void> {
+    await vi.advanceTimersByTimeAsync(0);
+}
+
+const PROPS = { data: { projectId: 3 } };
+
+describe("PDF import page — polling", () => {
+    test("polls again while a job is still pending", async () => {
+        fetchMock.mockResolvedValue(json([job(1, "pending")]));
+        render(PdfImportPage, { props: PROPS });
+
+        await settle();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    test("stops polling once no job is pending or leased", async () => {
+        fetchMock.mockResolvedValue(json([job(1, "done"), job(2, "failed")]));
+        render(PdfImportPage, { props: PROPS });
+
+        await settle();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("unmounting stops the poll without cancelling the batch", async () => {
+        fetchMock.mockResolvedValue(json([job(1, "pending")]));
+        const { unmount } = render(PdfImportPage, { props: PROPS });
+
+        await settle();
+        const reads = fetchMock.mock.calls.length;
+
+        unmount();
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        // No further reads, and nothing was ever sent to cancel the jobs.
+        expect(fetchMock).toHaveBeenCalledTimes(reads);
+        for (const [, init] of fetchMock.mock.calls) {
+            expect(init?.method ?? "GET").toBe("GET");
+        }
+    });
+});
+
+describe("PDF import page — per-PDF outcome", () => {
+    test("shows each job's outcome and links the finished article", async () => {
+        fetchMock.mockResolvedValue(
+            json([
+                job(1, "done", { reference_id: 42 }),
+                job(2, "failed", { error: "Encrypted PDF" }),
+                job(3, "pending"),
+            ]),
+        );
+        const { container, findByText } = render(PdfImportPage, {
+            props: PROPS,
+        });
+
+        await settle();
+
+        const link = await findByText("Open in the annotation queue");
+        expect(link.getAttribute("href")).toBe("/?ref=ref%3A42&project=3");
+        expect(container.textContent).toContain("Failed: Encrypted PDF");
+        expect(container.textContent).toContain("Queued");
+    });
+});
+
+describe("PDF import page — upload", () => {
+    async function submitOneFile(uploadResponse: Response) {
+        fetchMock
+            .mockResolvedValueOnce(json([])) // first poll
+            .mockResolvedValueOnce(uploadResponse);
+
+        const utils = render(PdfImportPage, { props: PROPS });
+        await settle();
+
+        const fileInput = utils.container.querySelector(
+            'input[type="file"]',
+        ) as HTMLInputElement;
+        Object.defineProperty(fileInput, "files", {
+            value: [new File(["%PDF-"], "paper.pdf")],
+            configurable: true,
+        });
+        await fireEvent.change(fileInput);
+        await fireEvent.submit(utils.container.querySelector("form")!);
+        return utils;
+    }
+
+    test("a 413 is explained as an upload size limit, not a raw gateway page", async () => {
+        const { container } = await submitOneFile(
+            new Response("<html>413 Request Entity Too Large</html>", {
+                status: 413,
+            }),
+        );
+
+        await waitFor(() => {
+            expect(container.querySelector("p.error")?.textContent).toContain(
+                "too large",
+            );
+        });
+        expect(container.querySelector("p.error")?.textContent).not.toContain(
+            "<html>",
+        );
+    });
+
+    test("a queued batch is reported and re-arms the poll", async () => {
+        const { container } = await submitOneFile(
+            json({
+                queued: 2,
+                already_queued: 0,
+                already_parsed: 0,
+                rejected: [],
+            }),
+        );
+
+        await waitFor(() => {
+            expect(container.querySelector("p.success")?.textContent).toContain(
+                "2 queued for parsing",
+            );
+        });
+
+        // Poll, upload, then the poll restarted for the new jobs.
+        await settle();
+        expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
+        expect(fetchMock.mock.calls[2][0]).toBe("/api/projects/3/pdf-jobs");
+    });
+});

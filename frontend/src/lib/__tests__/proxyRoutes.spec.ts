@@ -8,13 +8,19 @@ import { GET as entitySearch } from "../../routes/api/entity/+server";
 import { PUT as lastProject } from "../../routes/api/me/last-project/+server";
 import { DELETE as memberRole } from "../../routes/api/projects/[id]/members/[userId]/[role]/+server";
 import { GET as pdfAsset } from "../../routes/api/pdf-assets/[sha]/[asset]/+server";
+import { POST as pdfUpload } from "../../routes/api/projects/[id]/pdfs/+server";
+import { GET as pdfJobs } from "../../routes/api/projects/[id]/pdf-jobs/+server";
 
-function ev(params: Record<string, string>, urlStr: string): RequestEvent {
+function ev(
+    params: Record<string, string>,
+    urlStr: string,
+    request?: Request,
+): RequestEvent {
     return {
         cookies: { get: () => "tok" },
         params,
         url: new URL(urlStr),
-        request: new Request(urlStr),
+        request: request ?? new Request(urlStr),
     } as unknown as RequestEvent;
 }
 
@@ -89,6 +95,38 @@ describe("migrated route wiring", () => {
         expect(lastCall[0]).toBe(
             `${API_BASE_URL}/pdf-assets/..%2F..%2Ftoken/..%2Fconfig.toml`,
         );
+    });
+
+    it("pdf-jobs GET encodes the project id", async () => {
+        stub();
+        await pdfJobs(
+            ev({ id: "1/2" }, "http://localhost/api/projects/1/pdf-jobs"),
+        );
+        expect(lastCall[0]).toBe(`${API_BASE_URL}/projects/1%2F2/pdf-jobs`);
+    });
+
+    it("pdf upload POST forwards the multipart body and its boundary intact", async () => {
+        stub();
+        const contentType = "multipart/form-data; boundary=----abc123";
+        const request = new Request("http://localhost/api/projects/1/pdfs", {
+            method: "POST",
+            headers: { "Content-Type": contentType },
+            body: '------abc123\r\nContent-Disposition: form-data; name="files"; filename="paper.pdf"\r\n\r\n%PDF-bytes\r\n------abc123--\r\n',
+        });
+
+        await pdfUpload(
+            ev({ id: "1" }, "http://localhost/api/projects/1/pdfs", request),
+        );
+
+        expect(lastCall[0]).toBe(`${API_BASE_URL}/projects/1/pdfs`);
+        expect(lastCall[1].method).toBe("POST");
+        expect(
+            (lastCall[1].headers as Record<string, string>)["Content-Type"],
+        ).toBe(contentType);
+        expect(lastCall[1].body).toBeInstanceOf(ArrayBuffer);
+        expect(
+            new TextDecoder().decode(lastCall[1].body as ArrayBuffer),
+        ).toContain("%PDF-bytes");
     });
 
     it("member-role DELETE encodes every path param", async () => {

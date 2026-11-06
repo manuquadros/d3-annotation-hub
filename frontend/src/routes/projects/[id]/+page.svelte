@@ -19,6 +19,13 @@
                 "Add or remove references from the project's annotation queue.",
         },
         {
+            href: `/projects/${projectId}/pdfs`,
+            icon: "ph-file-pdf",
+            title: "Import PDFs",
+            description:
+                "Upload PDFs for parsing; each article joins the queue as it finishes.",
+        },
+        {
             href: `/projects/${projectId}/ontologies`,
             icon: "ph-tree-structure",
             title: "Ontologies",

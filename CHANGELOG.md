@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Figures from an imported PDF appear in the article, loaded as separate images so the article text itself stays small; they are visible only to members of a project the PDF was uploaded to.
 - A PDF uploaded to a project is parsed in the background and joins the annotation queue as soon as it is ready, without waiting for the rest of the batch. Its title, authors and DOI come from the document; journal, volume, pages and year are left blank, because a PDF does not carry them.
 - Project managers can upload PDFs to a project. Files are accepted and queued for background parsing straight away; uploading the same PDF twice does not parse it twice, one another project already had parsed joins this project's queue at once, and one whose parse failed is retried by uploading it again.
+- Project managers get an Import PDFs page, which uploads a batch and then tracks it: a progress bar over the batch, each PDF shown as queued, parsing, finished with a link into the annotation queue, or failed with the reason. Closing the page or navigating away does not interrupt parsing, and reopening it picks the batch back up.
 - Retrieve PubMed abstract when fulltext is not available via PMC.
 - Show a progress bar when importing (potentially large) ontologies.
 - Extract metadata from the ontology file to populate the import fields.

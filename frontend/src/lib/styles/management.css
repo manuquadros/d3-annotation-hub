@@ -94,6 +94,34 @@
     color: #888;
 }
 
+/* ── File inputs ───────────────────────────────────────────────────────────── */
+
+/* Digidive's .custom-file label inherits the uppercase .field label above —
+   reset it, and make the row a flex container so .file-names can shrink and
+   ellipsize instead of pushing the layout wide. */
+.custom-file label {
+    font-size: 0.9rem;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.custom-file {
+    display: flex;
+    align-items: center;
+}
+
+.file-names {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.875rem;
+    color: #666;
+    margin-left: 0.6rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* ── Tables ────────────────────────────────────────────────────────────────── */
 
 .page table {

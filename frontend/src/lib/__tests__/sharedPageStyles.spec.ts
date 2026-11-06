@@ -600,7 +600,7 @@ describe("the hub pages share one nav-card component", () => {
 
     const projectHubData = { ...layoutData, projectName: "My Project" };
 
-    test("the project hub renders the three management cards", () => {
+    test("the project hub renders the management cards", () => {
         const { container } = render(ProjectHubPage, {
             props: { data: projectHubData },
         });
@@ -612,6 +612,7 @@ describe("the hub pages share one nav-card component", () => {
         const cards = [...container.querySelectorAll(".cards > a.card")];
         expect(cards.map((card) => card.getAttribute("href"))).toEqual([
             "/projects/p1/documents",
+            "/projects/p1/pdfs",
             "/projects/p1/ontologies",
             "/projects/p1/users",
         ]);
@@ -619,7 +620,7 @@ describe("the hub pages share one nav-card component", () => {
             cards.map(
                 (card) => card.querySelector(".card-body h2")?.textContent,
             ),
-        ).toEqual(["Documents", "Ontologies", "Users"]);
+        ).toEqual(["Documents", "Import PDFs", "Ontologies", "Users"]);
 
         for (const card of cards) {
             expect(card.querySelector(".card-icon i.ph")).not.toBeNull();

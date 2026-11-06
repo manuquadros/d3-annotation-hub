@@ -1,0 +1,67 @@
+import type { components } from "$lib/api.generated";
+import type { ImportStep } from "$lib/utils/importProgress";
+
+export type PdfJob = components["schemas"]["PdfJobOut"];
+export type PdfUploadResult = components["schemas"]["UploadPdfsResponse"];
+
+/**
+ * Whether the worker still owes this batch anything.
+ *
+ * The job rows are the batch — a page reading them is a viewer, so this is
+ * also the poll's stop condition: nothing pending or leased means nothing
+ * will change until the next upload.
+ */
+export function isBatchRunning(jobs: PdfJob[]): boolean {
+    return jobs.some(
+        (job) => job.status === "pending" || job.status === "leased",
+    );
+}
+
+const STEP_STATUS: Record<PdfJob["status"], ImportStep["status"]> = {
+    pending: "pending",
+    leased: "active",
+    done: "done",
+    failed: "error",
+};
+
+/**
+ * One progress step per queued PDF, for the shared `<progress>` bar.
+ *
+ * A document is parsed as a unit with no intermediate reporting, so a leased
+ * job is scored half done: the bar moves when the worker picks a document up
+ * as well as when it finishes, instead of sitting still for minutes.
+ */
+export function toImportSteps(jobs: PdfJob[]): ImportStep[] {
+    return jobs.map((job) => ({
+        step: String(job.job_id),
+        label: `PDF #${job.job_id}`,
+        status: STEP_STATUS[job.status],
+        counts: { loaded: job.status === "leased" ? 1 : 0, total: 2 },
+        isBinary: true,
+    }));
+}
+
+/**
+ * Link to the annotation view of a reference the worker produced.
+ *
+ * Addressed by the `ref:`-tagged primary key (`REFERENCE_KEY_PREFIX` in
+ * `ahbackend.db.queries`) because a PDF-sourced article often has neither a
+ * PubMed id nor a DOI to be named by.
+ */
+export function annotateHref(projectId: number, referenceId: number): string {
+    return `/?ref=${encodeURIComponent(`ref:${referenceId}`)}&project=${projectId}`;
+}
+
+/** One-line summary of what an upload did, for the manager's feedback line. */
+export function describeUpload(result: PdfUploadResult): string {
+    const parts = [`${result.queued} queued for parsing`];
+    if (result.already_queued > 0)
+        parts.push(`${result.already_queued} already in the queue`);
+    if (result.already_parsed > 0)
+        parts.push(`${result.already_parsed} already parsed and linked`);
+    if (result.rejected.length > 0)
+        parts.push(
+            `rejected (not a readable PDF): ${result.rejected.join(", ")}`,
+        );
+    return `${parts.join("; ")}.`;
+}

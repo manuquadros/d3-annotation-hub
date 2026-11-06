@@ -44,6 +44,7 @@
             ];
         }
         if (path.includes("/documents")) return [{ label: "Documents" }];
+        if (path.includes("/pdfs")) return [{ label: "Import PDFs" }];
         const ontologyDetailMatch = path.match(
             /^\/projects\/(\d+)\/ontologies\/(\d+)$/,
         );
@@ -212,6 +213,13 @@
                             >
                                 <i class="ph ph-file-text"></i>
                                 Documents
+                            </a>
+                            <a
+                                class="with-icon"
+                                href="/projects/{data.currentProjectId}/pdfs"
+                            >
+                                <i class="ph ph-file-pdf"></i>
+                                Import PDFs
                             </a>
                             <a
                                 class="with-icon"
