@@ -158,11 +158,16 @@ moment they can import it — every call in the PDF parser's hot path then gets
 checked. A `--prod` install leaves it out; confirm that rather than assume it:
 
 ```bash
-sudo -i -u annotationhub /opt/annotationhub/app/backend/.venv/bin/python \
-    -c "import beartype" 2>/dev/null \
-    && echo "beartype IS installed — reinstall with --prod" \
-    || echo "beartype absent, as it should be"
+sudo -i -u annotationhub /opt/annotationhub/app/backend/.venv/bin/python -c \
+    'import importlib.util as u; print("beartype IS installed — reinstall with --prod"
+     if u.find_spec("beartype") else "beartype absent, as it should be")' \
+    || echo "CHECK COULD NOT RUN — sudo or that interpreter path failed; NOT a pass"
 ```
+
+The interpreter, not the exit code, reports which of the two real outcomes
+holds, so a failure of `sudo` itself or a wrong venv path cannot masquerade as
+absence. Stderr is deliberately not suppressed: the `COULD NOT RUN` line prints
+only when the check could not run at all, and the error above it says why.
 
 ---
 
@@ -576,11 +581,12 @@ succeed once the process is back up.
 **PDF worker — restart only when the queue is idle.** The worker holds a claim
 on the document it is parsing, and that claim is only released by finishing it.
 Killing the worker mid-parse leaves that document claimed, and a claim is
-reconsidered only by a worker starting up more than two hours after it was
-taken — so the restart that strands a document does not rescue it, and the
-manager sees it stuck part-way. Check the project's Import PDFs page for a
-document still parsing before restarting, or accept that one document will
-need the worker restarted again later.
+reconsidered only by a worker starting up more than `_STALE_LEASE` (two hours,
+in `backend/src/ahbackend/pdf_worker.py`) after it was taken — so the restart
+that strands a document does not rescue it, and the manager sees it stuck
+part-way. Check the project's Import PDFs page for a document still parsing
+before restarting, or accept that one document will need the worker restarted
+again later.
 
 The staged PDFs and figure crops live outside the checkout (step 7), so `git
 pull`, a rebuild and a reinstall all leave them alone.
