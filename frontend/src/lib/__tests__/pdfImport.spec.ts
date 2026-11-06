@@ -215,7 +215,8 @@ describe("PDF import page — per-PDF outcome", () => {
 });
 
 describe("PDF import page — upload", () => {
-    async function submitOneFile(uploadResponse: Response) {
+    /** A promise lets a test hold the upload in flight and resolve it later. */
+    async function submitOneFile(uploadResponse: Response | Promise<Response>) {
         fetchMock
             .mockResolvedValueOnce(json([])) // first poll
             .mockResolvedValueOnce(uploadResponse);
@@ -272,5 +273,31 @@ describe("PDF import page — upload", () => {
         await settle();
         expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
         expect(fetchMock.mock.calls[2][0]).toBe("/api/projects/3/pdf-jobs");
+    });
+
+    test("an upload that lands after the manager leaves re-arms nothing", async () => {
+        // Any poll armed from here on would see a running batch and keep going.
+        fetchMock.mockResolvedValue(json([job(1, "pending")]));
+
+        let land!: (res: Response) => void;
+        const { unmount } = await submitOneFile(
+            new Promise<Response>((resolve) => {
+                land = resolve;
+            }),
+        );
+        const reads = fetchMock.mock.calls.length;
+
+        unmount();
+        land(
+            json({
+                queued: 1,
+                already_queued: 0,
+                already_parsed: 0,
+                rejected: [],
+            }),
+        );
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(fetchMock).toHaveBeenCalledTimes(reads);
     });
 });

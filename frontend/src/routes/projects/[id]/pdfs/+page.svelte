@@ -51,8 +51,13 @@
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pollGeneration = 0;
+    let mounted = false;
 
     function startPolling(projectId: number): void {
+        // An upload can resolve after the manager has left. Bumping the
+        // generation only stops the chain already running, not a fresh one
+        // this would otherwise arm for the life of the tab.
+        if (!mounted) return;
         clearTimeout(timer);
         const generation = ++pollGeneration;
 
@@ -69,11 +74,13 @@
 
     $effect(() => {
         const projectId = data.projectId;
+        mounted = true;
         startPolling(projectId);
         // The batch belongs to the worker's job table, not to this page:
         // leaving stops the polling and nothing else, and coming back reads
         // the same rows again.
         return () => {
+            mounted = false;
             ++pollGeneration;
             clearTimeout(timer);
         };
