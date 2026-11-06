@@ -11,6 +11,7 @@ The backend is a [FastAPI](https://fastapi.tiangolo.com/) application written in
 | `ahbackend.db.queries` | Read paths over the `d3textdb` library |
 | `ahbackend.db.operations` | Write paths over the `d3textdb` library |
 | `ahbackend.config` | Loads `config.toml` and SSH keys at import time |
+| `ahbackend.pdf_worker` | Background process that parses queued PDFs; run with `pdm run worker` |
 
 ## Configuration
 
@@ -24,9 +25,15 @@ D3HUB_PKPATH = "~/.ssh/d3annotation"
 cookie_secure = false  # set true in production (HTTPS only)
 
 [pdf_import]
+vllm_url = "http://gpu-host:8000/v1"  # the OCR server; no default
 staging_dir = "pdf_staging"  # where uploaded PDFs wait for the ingest worker
 asset_dir = "pdf_assets"     # where the figures cut out of them are kept
 ```
+
+`vllm_url` is the OpenAI-compatible endpoint root of the vLLM server that reads
+the PDFs. Only `ahbackend.pdf_worker` uses it, and it has no default: the
+worker exits at start-up naming this setting when it is unset, while the API
+and the test suite start as usual without it.
 
 `staging_dir` may be relative (resolved against the working directory) or
 absolute, and is created on first upload. Uploaded files stay there until the

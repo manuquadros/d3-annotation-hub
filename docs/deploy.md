@@ -152,6 +152,18 @@ sudo -i -u annotationhub pdm add --project /opt/annotationhub/app/backend gunico
 All dependencies are resolved locally — no network access to GitHub is required
 during `pdm install`.
 
+`--prod` is not optional. `beartype` is a development dependency, and both
+`manuscribe` and `ahbackend` turn on a runtime type-checking import hook the
+moment they can import it — every call in the PDF parser's hot path then gets
+checked. A `--prod` install leaves it out; confirm that rather than assume it:
+
+```bash
+sudo -i -u annotationhub /opt/annotationhub/app/backend/.venv/bin/python \
+    -c "import beartype" 2>/dev/null \
+    && echo "beartype IS installed — reinstall with --prod" \
+    || echo "beartype absent, as it should be"
+```
+
 ---
 
 ## 7. Configure the backend
@@ -165,23 +177,69 @@ D3HUB_PKPATH = "/opt/annotationhub/.ssh/d3annotation"
 cookie_secure = true
 
 [pdf_import]
+vllm_url = "http://gpu-host:8000/v1"
 staging_dir = "/var/lib/annotationhub/pdf_staging"
 asset_dir = "/var/lib/annotationhub/pdf_assets"
 EOF
 ```
 
+### `vllm_url` — the OCR server
+
+`vllm_url` is the OpenAI-compatible endpoint root of the vLLM server that reads
+the PDFs, `/v1` suffix included. It has **no default**: the PDF ingest worker
+(step 10) refuses to start without it and says so —
+
+```
+The PDF ingest worker has no OCR server: set vllm_url in the [pdf_import]
+table of config.toml.
+```
+
+Only the worker reads it, so a backend with no `vllm_url` still starts, still
+accepts uploads, and queues them for a worker that will never run.
+
+Point it at the machine serving the OCR weights. Do not point it at this VM's
+own port 8000 — that is the backend, which answers the model probe with a 404,
+and the worker then exits naming a URL that looks right:
+
+```
+vLLM server at http://127.0.0.1:8000/v1 is unreachable or unhealthy
+```
+
+### The two directories
+
 `staging_dir` is where uploaded PDFs wait for the ingest worker to parse them,
 so it must be writable by the service user and sized for the batches managers
-upload. Relative paths resolve against the working directory; it defaults to
-`pdf_staging` and is created on first upload.
+upload. `asset_dir` is where the figures cut out of those PDFs are kept, one
+sub-directory per source file; it must be writable by the worker and readable
+by the API, which serves the images. Both paths are read from this one file, so
+the worker and the API always agree on them.
 
-`asset_dir` is where the figures cut out of those PDFs are kept, one
-sub-directory per source file. It defaults to `pdf_assets`, is created as the
-worker parses, and must be writable by the service user and readable by the
-API process — the worker writes the images and the API serves them. Back it up
-with the database: articles link their figures instead of embedding them, so a
-restored database whose asset directory is missing renders articles without
-their figures.
+Set both to absolute paths outside the checkout, as above. A relative path — and
+both *default* to one, `pdf_staging` and `pdf_assets` — resolves against the
+backend directory, which puts every uploaded PDF and every figure inside
+`/opt/annotationhub/app`, where re-cloning or removing the directory to
+reinstall destroys them along with the database.
+
+Create them before the first upload. The API creates `staging_dir` on first
+upload and the worker creates `asset_dir` as it parses, but neither can create a
+directory under `/var/lib`, which the service user cannot write; the first
+upload would fail with a permission error instead:
+
+```bash
+sudo mkdir -p /var/lib/annotationhub/pdf_staging /var/lib/annotationhub/pdf_assets
+sudo chown -R annotationhub: /var/lib/annotationhub
+```
+
+Back `asset_dir` up with the database. Articles link their figures instead of
+embedding them, so a restored database whose asset directory is missing renders
+articles without their figures.
+
+**Neither directory is ever pruned.** A staged PDF is kept after a successful
+parse — that is what lets a failed import be retried by uploading the same file
+again — and a document's figure crops are kept for as long as the article
+exists. Both therefore grow with every import and never shrink, and there is no
+retention setting to turn on. Watch the free space on whichever filesystem holds
+them.
 
 ---
 
@@ -293,6 +351,25 @@ EOF
 
 **Frontend:**
 
+`BODY_SIZE_LIMIT` is the largest request body the SvelteKit server accepts. It
+defaults to 512 KB, which is smaller than most PDFs, so without it a manager's
+import is rejected before any of the import code runs. nginx has a limit of its
+own in front of it (step 13, default 1 MB) and **both must allow the upload**:
+the lower of the two wins, and either produces the same failure — an opaque
+`413` carrying a gateway page or a bare status line, with nothing in the backend
+log to explain it. The Import PDFs page turns that 413 into "ask an
+administrator to raise the upload size limit", and this setting and the nginx
+one are what it means.
+
+The limit applies to the whole batch, not to one file: 64 MB holds roughly
+fifteen of the 0.5–4 MB PDFs a manager uploads at a time. Two things bound how
+far to raise it. The frontend reads the entire batch into memory before
+forwarding it, so this limit is also the memory a single upload can claim on a
+2 GB VM. And the backend enforces caps of its own on one file and on one batch
+(`MAX_PDF_BYTES` and `MAX_PDF_BATCH_BYTES` in `ahbackend.api.api`), which no
+edge setting can lift — past those the upload is refused with a per-file reason
+instead of a 413.
+
 ```bash
 sudo tee /etc/systemd/system/ah-frontend.service <<'EOF'
 [Unit]
@@ -306,6 +383,8 @@ WorkingDirectory=/opt/annotationhub/app/frontend
 Environment=PORT=3000
 Environment=HOST=127.0.0.1
 Environment=ORIGIN=https://yourdomain.com
+# Uploaded PDF batches. Must be matched by client_max_body_size in step 13.
+Environment=BODY_SIZE_LIMIT=64M
 ExecStart=/usr/bin/node build
 Restart=on-failure
 RestartSec=5
@@ -315,17 +394,90 @@ WantedBy=multi-user.target
 EOF
 ```
 
+**PDF ingest worker:**
+
+The worker drains the queue of uploaded PDFs, parsing one document at a time
+against the vLLM server and putting each finished article into the annotation
+queue. It is a service of its own because the backend runs two gunicorn
+workers: the same task inside the API would start twice, and the two copies
+would contend for one GPU.
+
+`WorkingDirectory` must be the backend directory. `config.toml` is opened
+relative to the working directory as the code is imported, so a worker started
+anywhere else dies at once on a missing `config.toml`.
+
+The worker probes the vLLM server before it takes any work and exits if the
+probe fails, so **the restart is the retry** — nothing else waits for the OCR
+server to come back. `Restart=always` with a delay is what gets parsing going
+again after the GPU host is restarted or rebooted, and the same line covers the
+case where `vllm_url` is missing entirely: the worker will exit every 30 s with
+the message naming the setting until someone fixes it.
+
+```bash
+sudo tee /etc/systemd/system/ah-pdf-worker.service <<'EOF'
+[Unit]
+Description=Annotation Hub — PDF ingest worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=annotationhub
+# config.toml is opened relative to the working directory at import time.
+WorkingDirectory=/opt/annotationhub/app/backend
+# These two can only be set here. The PDF parser reads them from the
+# environment while it builds its HTTP client, and the concurrency also sizes
+# that client's connection pool, so nothing set later can change either one.
+# MANUSCRIBE_OCR_CONCURRENCY is how many pages of one document go to the OCR
+# server at once; MANUSCRIBE_OCR_HEALTH_TIMEOUT is how many seconds the
+# start-up probe waits for that server before giving up and letting systemd
+# retry.
+Environment=MANUSCRIBE_OCR_CONCURRENCY=4
+Environment=MANUSCRIBE_OCR_HEALTH_TIMEOUT=10
+ExecStart=/opt/annotationhub/app/backend/.venv/bin/python -m ahbackend.pdf_worker
+# The worker exits when the OCR server is unreachable at start-up, so the
+# restart is the retry. The delay keeps a long outage from becoming a spin.
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+```
+
+Both values are pinned here on purpose rather than left to the parser's own
+defaults, so that updating the parser cannot quietly change how hard this VM is
+driven.
+
+**Neither has been measured on this hardware.** Rendering runs on the VM, not
+on the GPU host: every page is rasterized locally before it is sent, and the
+concurrency decides how many page images exist at once, so it is the VM's 2 GB
+that constrains it. Before trusting the value above, import one figure-heavy
+paper and watch the worker's peak memory:
+
+```bash
+grep VmHWM /proc/$(systemctl show -p MainPID --value ah-pdf-worker)/status
+```
+
+If it comes near the VM's memory, lower the concurrency and restart the worker.
+No work is lost; pages just overlap less and one document takes longer.
+
 ---
 
 ## 11. Enable and start the services
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now ah-backend ah-frontend
+sudo systemctl enable --now ah-backend ah-frontend ah-pdf-worker
 
-# Verify both are running
-sudo systemctl status ah-backend ah-frontend
+# Verify all three are running
+sudo systemctl status ah-backend ah-frontend ah-pdf-worker
 ```
+
+`ah-pdf-worker` restarting every 30 seconds means it cannot reach the OCR
+server. `journalctl -u ah-pdf-worker -n 20` prints the reason: either the
+`vllm_url` setting is missing or the server at that URL did not answer the
+probe.
 
 ---
 
@@ -374,6 +526,11 @@ server {
     ssl_certificate     /etc/pki/tls/certs/annotation-hub.crt;
     ssl_certificate_key /etc/pki/tls/private/annotation-hub.key;
 
+    # Uploaded PDF batches. nginx defaults to 1 MB, which rejects most PDFs
+    # with a 413 that nothing logs. Keep this equal to BODY_SIZE_LIMIT on
+    # ah-frontend (step 10) — raising only one of the two changes nothing.
+    client_max_body_size 64M;
+
     # All traffic goes to the SvelteKit frontend.
     # SvelteKit proxy routes forward API calls to the backend internally.
     location / {
@@ -416,6 +573,18 @@ The SvelteKit node process must be fully restarted. The autosave logic retries
 on 502/503 errors, so a save that coincides with this window will retry and
 succeed once the process is back up.
 
+**PDF worker — restart only when the queue is idle.** The worker holds a claim
+on the document it is parsing, and that claim is only released by finishing it.
+Killing the worker mid-parse leaves that document claimed, and a claim is
+reconsidered only by a worker starting up more than two hours after it was
+taken — so the restart that strands a document does not rescue it, and the
+manager sees it stuck part-way. Check the project's Import PDFs page for a
+document still parsing before restarting, or accept that one document will
+need the worker restarted again later.
+
+The staged PDFs and figure crops live outside the checkout (step 7), so `git
+pull`, a rebuild and a reinstall all leave them alone.
+
 ```bash
 cd /opt/annotationhub/app
 sudo -u annotationhub git pull
@@ -430,6 +599,10 @@ sudo -u annotationhub VITE_API_URL=http://127.0.0.1:8000 pnpm build
 # Reload backend gracefully; hard-restart frontend
 sudo systemctl reload ah-backend
 sudo systemctl restart ah-frontend
+
+# Worker: only if backend code or dependencies changed, and only while no
+# document is being parsed.
+sudo systemctl restart ah-pdf-worker
 ```
 
 ---
