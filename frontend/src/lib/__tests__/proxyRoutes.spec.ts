@@ -105,13 +105,18 @@ describe("migrated route wiring", () => {
         expect(lastCall[0]).toBe(`${API_BASE_URL}/projects/1%2F2/pdf-jobs`);
     });
 
-    it("pdf upload POST forwards the multipart body and its boundary intact", async () => {
+    it("pdf upload POST streams the multipart body instead of buffering it", async () => {
         stub();
         const contentType = "multipart/form-data; boundary=----abc123";
+        const body =
+            '------abc123\r\nContent-Disposition: form-data; name="files"; filename="paper.pdf"\r\n\r\n%PDF-bytes\r\n------abc123--\r\n';
         const request = new Request("http://localhost/api/projects/1/pdfs", {
             method: "POST",
-            headers: { "Content-Type": contentType },
-            body: '------abc123\r\nContent-Disposition: form-data; name="files"; filename="paper.pdf"\r\n\r\n%PDF-bytes\r\n------abc123--\r\n',
+            headers: {
+                "Content-Type": contentType,
+                "Content-Length": String(body.length),
+            },
+            body,
         });
 
         await pdfUpload(
@@ -120,13 +125,24 @@ describe("migrated route wiring", () => {
 
         expect(lastCall[0]).toBe(`${API_BASE_URL}/projects/1/pdfs`);
         expect(lastCall[1].method).toBe("POST");
-        expect(
-            (lastCall[1].headers as Record<string, string>)["Content-Type"],
-        ).toBe(contentType);
-        expect(lastCall[1].body).toBeInstanceOf(ArrayBuffer);
-        expect(
-            new TextDecoder().decode(lastCall[1].body as ArrayBuffer),
-        ).toContain("%PDF-bytes");
+        const headers = lastCall[1].headers as Record<string, string>;
+        expect(headers["Content-Type"]).toBe(contentType);
+        expect(headers["Content-Length"]).toBe(String(body.length));
+
+        // The batch must reach the backend chunk by chunk: a buffered body
+        // would be an ArrayBuffer here and would cost this process the whole
+        // batch in memory before the backend saw a byte.
+        expect(lastCall[1].body).toBeInstanceOf(ReadableStream);
+        expect(lastCall[1].body).not.toBeInstanceOf(ArrayBuffer);
+        expect((lastCall[1] as RequestInit & { duplex?: string }).duplex).toBe(
+            "half",
+        );
+
+        // …and the bytes still arrive intact.
+        const forwarded = await new Response(
+            lastCall[1].body as ReadableStream,
+        ).text();
+        expect(forwarded).toBe(body);
     });
 
     it("member-role DELETE encodes every path param", async () => {

@@ -52,6 +52,14 @@ export function backendPath(
     return out;
 }
 
+/** An error carrying an HTTP status of its own, such as SvelteKit's 413. */
+function hasStatus(err: unknown): err is Error & { status: number } {
+    return (
+        err instanceof Error &&
+        typeof (err as { status?: unknown }).status === "number"
+    );
+}
+
 /**
  * Forward an authenticated request to the backend. Reads the `auth_token`
  * cookie (401 when absent), attaches the Bearer token, builds the query string
@@ -92,16 +100,29 @@ export async function proxy(
         ? setTimeout(() => controller.abort(), timeoutMs)
         : null;
 
+    const init: RequestInit & { duplex?: "half" } = {
+        method: options.method ?? "GET",
+        headers,
+        body: options.body ?? null,
+        signal: controller?.signal,
+    };
+    // A ReadableStream body is forwarded chunk by chunk instead of being
+    // materialised first; `fetch` rejects such a body without `duplex`, which
+    // TypeScript's RequestInit does not carry yet.
+    if (options.body instanceof ReadableStream) init.duplex = "half";
+
     let upstream: Response;
     try {
-        upstream = await fetch(url, {
-            method: options.method ?? "GET",
-            headers,
-            body: options.body ?? null,
-            signal: controller?.signal,
-        });
+        upstream = await fetch(url, init);
     } catch (err) {
         if (timer) clearTimeout(timer);
+        // A streamed body fails inside `fetch`, which reports it as an opaque
+        // `fetch failed` wrapping the real error — notably the adapter's 413
+        // once BODY_SIZE_LIMIT is passed. Rethrow that one so SvelteKit
+        // answers with its status, as it does when the handler reads the body
+        // itself; a 502 here would hide it.
+        const cause = err instanceof Error ? err.cause : undefined;
+        if (hasStatus(cause)) throw cause;
         const timedOut = err instanceof Error && err.name === "AbortError";
         return new Response(
             timedOut ? "Upstream timed out" : "Upstream request failed",

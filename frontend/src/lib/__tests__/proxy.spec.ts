@@ -101,6 +101,38 @@ describe("proxy", () => {
         expect(res.status).toBe(504);
     });
 
+    it("rethrows a body error carrying its own status (413) rather than a 502", async () => {
+        // A streamed request body that trips BODY_SIZE_LIMIT fails inside
+        // `fetch`, which wraps it as `fetch failed`; the 413 must survive.
+        const tooLarge = Object.assign(new Error("Payload Too Large"), {
+            status: 413,
+        });
+        vi.stubGlobal(
+            "fetch",
+            vi
+                .fn()
+                .mockRejectedValue(
+                    new TypeError("fetch failed", { cause: tooLarge }),
+                ),
+        );
+
+        await expect(proxy(makeEvent("tok"), "/x")).rejects.toBe(tooLarge);
+    });
+
+    it("sets duplex on a streamed request body", async () => {
+        const fetchMock = vi.fn().mockResolvedValue(new Response("ok"));
+        vi.stubGlobal("fetch", fetchMock);
+
+        const body = new Response("chunk").body;
+        await proxy(makeEvent("tok"), "/x", { method: "POST", body });
+
+        const init = fetchMock.mock.calls[0][1] as RequestInit & {
+            duplex?: string;
+        };
+        expect(init.body).toBe(body);
+        expect(init.duplex).toBe("half");
+    });
+
     it("maps a failed upstream connection to 502", async () => {
         vi.stubGlobal(
             "fetch",
