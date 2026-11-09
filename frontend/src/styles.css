@@ -165,7 +165,20 @@ button.entity {
     text-align: left;
 }
 
-/* Figures */
+/* Article content: the sanitized article HTML injected into the annotation
+   view's #article-body. Injected markup carries no Svelte scoping hash, so
+   these rules have to live in the global sheet; the `.chunk-body` prefix on
+   every selector is what keeps them off the rest of the application.
+
+   The two sources differ. JATS wraps a table in <figure> with <span class=
+   "label"> and <figcaption>, and its table-wrap-foot/fn wrappers are stripped
+   on sanitize, leaving the footnote as a bare <p> child of the figure.
+   manuscribe emits a bare <table> with a real <caption> and <p class=
+   "footnote">. Both shapes are covered.
+
+   No scroll container: `overflow-x: auto` needs `display: block`, which takes
+   the element out of table layout and stretches it to the column width
+   instead of shrink-wrapping. A very wide table still overflows, as before. */
 .chunk-body figure {
     margin: 1.5em 0;
     text-align: center;
@@ -183,24 +196,60 @@ button.entity {
     margin-bottom: 0.25em;
     font-size: 0.875em;
     font-weight: bold;
-    color: var(--text-muted, #666);
+    color: var(--base-text-color-light);
     text-align: left;
 }
 
-.chunk-body figure figcaption {
+.chunk-body figcaption {
     margin-top: 0.5em;
     font-size: 0.875em;
-    color: var(--text-muted, #666);
+    line-height: var(--base-line-height);
+    color: var(--base-text-color-light);
     text-align: left;
 }
 
-/* Tables */
-table-wrap {
-    display: grid;
-    grid-template-colums: auto;
-    justify-items: center;
-    max-width: 100%;
-    overflow-x: auto;
+/* JATS wraps caption text in a <p>, which would otherwise open a prose gap. */
+.chunk-body figcaption p {
+    margin: 0;
+}
+
+.chunk-body table {
+    border-collapse: collapse;
+    margin: 1em auto;
+    font-size: 0.9em;
+    /* #chunk sets line-height: 2 for annotation targets; rows want prose. */
+    line-height: var(--base-line-height);
+}
+
+.chunk-body caption {
+    caption-side: top;
+    text-align: left;
+    font-weight: bold;
+    padding-bottom: 0.5em;
+    color: var(--text-color);
+}
+
+.chunk-body th,
+.chunk-body td {
+    border: var(--border-width) solid var(--border-color);
+    padding: 0.4em 0.7em;
+    text-align: left;
+    vertical-align: top;
+}
+
+.chunk-body th {
+    background-color: var(--gray-color);
+}
+
+.chunk-body p.footnote,
+.chunk-body figure > p {
+    margin-top: 0.5em;
+    padding-top: 0.3em;
+    border-top: var(--border-width) solid var(--divider-color);
+    font-size: 0.875em;
+    line-height: var(--base-line-height);
+    color: var(--base-text-color-light);
+    text-align: left;
 }
 
 td {
