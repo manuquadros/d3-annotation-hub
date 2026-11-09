@@ -3,6 +3,7 @@
     import { SvelteSet } from "svelte/reactivity";
     import "$lib/styles/management.css";
     import { errorDetail } from "$lib/utils/http";
+    import { formatYear } from "$lib/utils/referenceMeta";
     interface Reference {
         reference_id: number;
         pubmed_id: number | null;
@@ -179,7 +180,7 @@
                             </td>
                             <td class="title">{ref.title}</td>
                             <td class="authors">{ref.authors}</td>
-                            <td class="year">{ref.year}</td>
+                            <td class="year">{formatYear(ref.year)}</td>
                             <td class="remove-cell">
                                 <button
                                     class="remove-btn"

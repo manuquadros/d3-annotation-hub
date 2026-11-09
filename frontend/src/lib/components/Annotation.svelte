@@ -15,6 +15,7 @@
     import AnnotationEditor from "./AnnotationEditor.svelte";
     import RelationEditor from "./RelationEditor.svelte";
     import type { EditorState, Reference } from "$lib/types.ts";
+    import { formatReferenceMeta } from "$lib/utils/referenceMeta";
 
     interface Props {
         initialState: AnnotationState;
@@ -112,7 +113,7 @@
         <div class="reference-meta">
             <h1>{reference.title}</h1>
             <p class="meta-line">
-                {reference.authors} · {reference.year}
+                {formatReferenceMeta(reference.authors, reference.year)}
                 {#if reference.pubmed_id}
                     · PMID {reference.pubmed_id}
                 {/if}

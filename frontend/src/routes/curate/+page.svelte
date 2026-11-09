@@ -5,6 +5,7 @@
     import type { ClaimItem, EvidenceItem } from "./+page.server";
     import EntityBadge from "$lib/components/EntityBadge.svelte";
     import { getLabelColor, getContrastColor } from "$lib/colors.ts";
+    import { formatYear } from "$lib/utils/referenceMeta";
     import {
         type EvidenceParagraph,
         getParagraphRanges,
@@ -178,7 +179,7 @@
                             <td>{ref.pubmed_id ?? "—"}</td>
                             <td>{ref.title}</td>
                             <td>{ref.authors}</td>
-                            <td>{ref.year}</td>
+                            <td>{formatYear(ref.year)}</td>
                             <td>
                                 <a
                                     class="btn small primary"

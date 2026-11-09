@@ -17,6 +17,7 @@
     import DOMPurify from "dompurify";
     import type { Pointer } from "$lib/types.ts";
     import { errorDetail } from "$lib/utils/http";
+    import { formatReferenceMeta } from "$lib/utils/referenceMeta";
     import { SaveSequencer } from "$lib/utils/saveSequencer";
     import CurieEditor from "$lib/components/CurieEditor.svelte";
 
@@ -475,7 +476,7 @@
         <div class="reference-meta">
             <h2>{reference.title}</h2>
             <p class="meta-line">
-                {reference.authors} · {reference.year}
+                {formatReferenceMeta(reference.authors, reference.year)}
                 {#if reference.pubmed_id}
                     · PMID {reference.pubmed_id}
                 {/if}

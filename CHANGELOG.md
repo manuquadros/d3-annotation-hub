@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An article imported from a PDF no longer shows a year of "0" where it has no year. The year is now left blank, like the journal, volume and pages a PDF does not carry, in the article header, the curation queue and header, and the project documents table.
 - An article whose stored text cannot be parsed now reports that plainly instead of opening as a blank article with no explanation.
 - The curation claims list no longer comes up empty when one article's stored text cannot be parsed. The other claims are listed as usual and the affected evidence says its text could not be displayed, instead of the whole page looking like a project with nothing to curate.
 - An article identified by a DOI alone, or by no identifier at all, can now be opened from the annotation queue, annotated and saved. Previously the queue listed it but opening it answered "not found", and re-saving detached the annotation. Links by PubMed ID keep working.
