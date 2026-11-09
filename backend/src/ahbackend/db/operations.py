@@ -383,16 +383,16 @@ def lease_next_pdf_job() -> PdfIngestJob | None:
     return annodb.lease_next_pdf_job()
 
 
-def complete_pdf_job(job_id: int, reference_id: int) -> None:
-    annodb.complete_pdf_job(job_id, reference_id)
+def complete_pdf_job(job_id: int, reference_id: int, attempt: int) -> bool:
+    return annodb.complete_pdf_job(job_id, reference_id, attempt)
 
 
-def fail_pdf_job(job_id: int, error: str) -> None:
-    annodb.fail_pdf_job(job_id, error)
+def fail_pdf_job(job_id: int, error: str, attempt: int) -> bool:
+    return annodb.fail_pdf_job(job_id, error, attempt)
 
 
-def requeue_pdf_job(job_id: int) -> None:
-    annodb.requeue_pdf_job(job_id)
+def requeue_pdf_job(job_id: int, attempt: int) -> bool:
+    return annodb.requeue_pdf_job(job_id, attempt)
 
 
 def reclaim_stale_leases(older_than: timedelta) -> int:

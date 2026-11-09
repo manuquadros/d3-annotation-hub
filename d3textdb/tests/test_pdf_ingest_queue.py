@@ -81,6 +81,17 @@ def _linked_projects(db: D3TextDB, reference_id: int) -> set[int]:
         )
 
 
+def _queued_references(db: D3TextDB, project_id: int) -> list[int]:
+    with Session(db.engine) as session:
+        return list(
+            session.scalars(
+                select(col(ProjectReference.reference_id)).where(
+                    col(ProjectReference.project_id) == project_id
+                )
+            ).all()
+        )
+
+
 def _reload(db: D3TextDB, job_id: int) -> PdfIngestJob:
     with Session(db.engine) as session:
         job = session.get(PdfIngestJob, job_id)
@@ -152,7 +163,8 @@ def test_enqueueing_the_same_pdf_again_only_subscribes(db: D3TextDB):
 def test_enqueueing_a_finished_pdf_links_the_article_at_once(db: D3TextDB):
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     reference_id = _store_reference(db)
-    db.complete_pdf_job(job.job_id, reference_id)
+    db.lease_next_pdf_job()
+    db.complete_pdf_job(job.job_id, reference_id, 1)
 
     latecomer, created = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2)
 
@@ -255,7 +267,7 @@ def test_complete_marks_done_and_queues_the_article_for_subscribers(
     db.lease_next_pdf_job()
     reference_id = _store_reference(db)
 
-    db.complete_pdf_job(job.job_id, reference_id)
+    assert db.complete_pdf_job(job.job_id, reference_id, 1)
 
     done = _reload(db, job.job_id)
     assert done.status is PdfIngestStatus.done
@@ -264,11 +276,65 @@ def test_complete_marks_done_and_queues_the_article_for_subscribers(
     assert _linked_projects(db, reference_id) == {1, 2}
 
 
+def test_a_reclaimed_worker_cannot_queue_a_second_article(db: D3TextDB):
+    """Both parses linked would put the same article in the queue twice.
+
+    A reclaim only means the lease looked stale, not that the worker holding
+    it died: a slow one finishes too, with a Reference of its own.
+    """
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2)
+    slow = db.lease_next_pdf_job()
+    _age_lease(db, job.job_id, timedelta(hours=3))
+    db.reclaim_stale_leases(timedelta(hours=2))
+    reclaiming = db.lease_next_pdf_job()
+    assert slow is not None and reclaiming is not None
+    first = _store_reference(db, "the slow worker's parse")
+    second = _store_reference(db, "the reclaiming worker's parse")
+
+    assert not db.complete_pdf_job(job.job_id, first, slow.attempts)
+    assert db.complete_pdf_job(job.job_id, second, reclaiming.attempts)
+
+    assert _reload(db, job.job_id).reference_id == second
+    assert _linked_projects(db, first) == set()
+    assert _queued_references(db, 1) == [second]
+    assert _queued_references(db, 2) == [second]
+
+
+def test_completing_a_job_this_worker_no_longer_holds_says_so(db: D3TextDB):
+    """An UPDATE that matches nothing is otherwise read as success."""
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    reference_id = _store_reference(db)
+
+    assert not db.complete_pdf_job(999, reference_id, 1)
+    assert not db.complete_pdf_job(job.job_id, reference_id, 7)
+
+    assert _reload(db, job.job_id).status is PdfIngestStatus.pending
+    assert _linked_projects(db, reference_id) == set()
+
+
+def test_a_reclaimed_worker_cannot_settle_the_job_it_lost(db: D3TextDB):
+    """Its failure is not the running worker's, nor is its retry."""
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    slow = db.lease_next_pdf_job()
+    _age_lease(db, job.job_id, timedelta(hours=3))
+    db.reclaim_stale_leases(timedelta(hours=2))
+    db.lease_next_pdf_job()
+    assert slow is not None
+
+    assert not db.fail_pdf_job(job.job_id, "gave up", slow.attempts)
+    assert not db.requeue_pdf_job(job.job_id, slow.attempts)
+
+    running = _reload(db, job.job_id)
+    assert running.status is PdfIngestStatus.leased
+    assert running.error is None
+
+
 def test_fail_records_the_error_and_releases_the_lease(db: D3TextDB):
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     db.lease_next_pdf_job()
 
-    db.fail_pdf_job(job.job_id, "not a PDF")
+    assert db.fail_pdf_job(job.job_id, "not a PDF", 1)
 
     failed = _reload(db, job.job_id)
     assert failed.status is PdfIngestStatus.failed
@@ -282,9 +348,9 @@ def test_requeue_returns_the_job_to_the_queue_keeping_its_attempts(
 ):
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     db.lease_next_pdf_job()
-    db.fail_pdf_job(job.job_id, "the server blipped")
+    db.fail_pdf_job(job.job_id, "the server blipped", 1)
 
-    db.requeue_pdf_job(job.job_id)
+    assert db.requeue_pdf_job(job.job_id, 1)
 
     requeued = _reload(db, job.job_id)
     assert requeued.status is PdfIngestStatus.pending
@@ -320,7 +386,7 @@ def test_reclaim_leaves_finished_and_pending_jobs_alone(db: D3TextDB):
     done, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     pending, _ = db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
     db.lease_next_pdf_job()
-    db.complete_pdf_job(done.job_id, _store_reference(db))
+    db.complete_pdf_job(done.job_id, _store_reference(db), 1)
 
     assert db.reclaim_stale_leases(timedelta(seconds=0)) == 0
     assert _reload(db, done.job_id).status is PdfIngestStatus.done

@@ -6,6 +6,7 @@ that returns a parsed document or raises one of manuscribe's typed errors.
 Shared ``db``/``make_project`` fixtures live in ``conftest.py``.
 """
 
+import logging
 import pathlib
 import tempfile
 
@@ -258,6 +259,32 @@ class TestRetryClassification:
 
     def test_an_empty_queue_asks_the_caller_to_wait(self, db, monkeypatch):
         assert not _run(monkeypatch, _FakeOcr(), _document())
+
+
+def test_a_lease_lost_mid_parse_keeps_the_article_out_of_the_queue(
+    queued, db, monkeypatch, caplog
+):
+    """A reclaim mid-parse hands the job on; this parse must not also land.
+
+    Linking it too would leave the project queue holding the same article
+    twice, once per worker that parsed the PDF.
+    """
+
+    def _parse(pdf_path, *, ocr=None, encode_image=None):
+        stale = _job(queued)
+        operations.requeue_pdf_job(stale.job_id, stale.attempts)
+        operations.lease_next_pdf_job()
+        return _document()
+
+    monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+    with caplog.at_level(logging.WARNING):
+        assert pdf_worker.run_once(_FakeOcr(), _ASSETS)
+
+    job = _job(queued)
+    assert job.status is PdfIngestStatus.leased
+    assert job.reference_id is None
+    assert db.list_project_references(queued) == []
+    assert "reclaimed mid-parse" in caplog.text
 
 
 class TestSplitDocument:

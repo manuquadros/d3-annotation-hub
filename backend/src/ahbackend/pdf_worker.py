@@ -113,19 +113,35 @@ def reference_from(doc: ParsedDocument) -> Reference:
     )
 
 
+def warn_if_reclaimed(held: bool, job_id: int) -> None:
+    """Report a transition the lease fence turned away.
+
+    A job reclaimed mid-parse belongs to the worker that took it next, whose
+    outcome this one must not overwrite. The write is refused rather than
+    applied, so this line is the only trace of the work that was dropped.
+    """
+    if not held:
+        _log.warning(
+            "PDF job %d was reclaimed mid-parse and belongs to another "
+            "worker now; this worker's outcome for it was dropped",
+            job_id,
+        )
+
+
 def handle_parse_error(
     ocr: OcrModel, job_id: int, attempts: int, exc: ManuscribeError
 ) -> bool:
     """Fail or requeue a job according to what the parse raised.
 
-    :param attempts: Tries the lease has counted, this one included.
+    :param attempts: Tries the lease has counted, this one included, which is
+        also the lease's epoch every transition below is fenced on.
     :return: Whether the job is settled; ``False`` means it went back.
     """
     error = str(exc.__cause__ or exc)
     if isinstance(exc, PdfInputError):
         # Permanent: the same bad bytes fail the same way every time, and a
         # retry only re-burns the GPU on them.
-        fail_pdf_job(job_id, error)
+        warn_if_reclaimed(fail_pdf_job(job_id, error, attempts), job_id)
         return True
     if isinstance(exc, OcrUnavailableError):
         if attempts > 1:
@@ -135,15 +151,15 @@ def handle_parse_error(
             # being retried.
             with contextlib.suppress(OcrUnavailableError):
                 ocr.reconnect()
-        requeue_pdf_job(job_id)
+        warn_if_reclaimed(requeue_pdf_job(job_id, attempts), job_id)
         return False
     # An OcrResponseError, or anything else manuscribe raises at its
     # boundary: retried, but capped, so a real defect surfaces as a failed
     # job instead of looping.
     if attempts >= _MAX_RESPONSE_ATTEMPTS:
-        fail_pdf_job(job_id, error)
+        warn_if_reclaimed(fail_pdf_job(job_id, error, attempts), job_id)
         return True
-    requeue_pdf_job(job_id)
+    warn_if_reclaimed(requeue_pdf_job(job_id, attempts), job_id)
     return False
 
 
@@ -198,7 +214,15 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
             ocr=ocr,
             encode_image=asset_sink(asset_dir, job.pdf_sha256),
         )
-        complete_pdf_job(job_id, store_reference(reference_from(doc)))
+        reference_id = store_reference(reference_from(doc))
+        if not complete_pdf_job(job_id, reference_id, job.attempts):
+            _log.warning(
+                "PDF job %d was reclaimed mid-parse; another worker owns it "
+                "now, so the article parsed here (reference %d) was left out "
+                "of every queue",
+                job_id,
+                reference_id,
+            )
     except ManuscribeError as exc:
         _log.warning("PDF job %d could not be parsed: %s", job_id, exc)
         return handle_parse_error(ocr, job_id, job.attempts, exc)
@@ -207,7 +231,7 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
         # would wedge the queue behind a worker that restarts straight back
         # into the same document.
         _log.exception("PDF job %d could not be stored", job_id)
-        fail_pdf_job(job_id, str(exc))
+        warn_if_reclaimed(fail_pdf_job(job_id, str(exc), job.attempts), job_id)
     return True
 
 

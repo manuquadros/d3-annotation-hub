@@ -327,6 +327,10 @@ class PdfIngestJob(SQLModel, table=True):
     pdf_sha256: str = Field(unique=True)
     source_path: str
     status: PdfIngestStatus = Field(default=PdfIngestStatus.pending)
+    # Doubles as the lease's epoch: only a lease bumps it and nothing ever
+    # resets it, so the value a worker was handed identifies the lease it
+    # holds. The terminal transitions fence on it, and a reset here would
+    # let a reclaimed worker overwrite the one that replaced it.
     attempts: int = Field(default=0)
     error: str | None = None
     reference_id: int | None = Field(

@@ -117,7 +117,7 @@ class TestUpload:
                 year=2024,
             )
         )
-        db.complete_pdf_job(job.job_id, reference_id)
+        db.complete_pdf_job(job.job_id, reference_id, job.attempts)
 
         r = _upload(client, setup, [("a.pdf", content, "application/pdf")])
 
@@ -133,7 +133,7 @@ class TestUpload:
         content = _pdf(b"corrupt")
         _upload(client, setup, [("a.pdf", content, "application/pdf")])
         job = db.list_pdf_jobs_for_project(setup["project_id"])[0]
-        db.fail_pdf_job(job.job_id, "OCR blew up")
+        db.fail_pdf_job(job.job_id, "OCR blew up", job.attempts)
         setup["staging"].joinpath(f"{job.pdf_sha256}.pdf").unlink()
 
         r = _upload(client, setup, [("a.pdf", content, "application/pdf")])
@@ -236,7 +236,7 @@ class TestPdfJobs:
     def test_manager_reads_this_projects_jobs(self, setup, client, db):
         _upload(client, setup, [("a.pdf", _pdf(b"alpha"), "application/pdf")])
         job = db.list_pdf_jobs_for_project(setup["project_id"])[0]
-        db.fail_pdf_job(job.job_id, "OCR blew up")
+        db.fail_pdf_job(job.job_id, "OCR blew up", job.attempts)
 
         r = client.get(
             f"/projects/{setup['project_id']}/pdf-jobs",

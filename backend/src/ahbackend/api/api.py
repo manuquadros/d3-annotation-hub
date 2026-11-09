@@ -1740,8 +1740,12 @@ async def upload_project_pdfs(
         if created:
             queued += 1
         elif job.status is PdfIngestStatus.failed:
-            requeue_pdf_job(persisted_id(job.job_id))
-            queued += 1
+            # A requeue the lease fence turns away means another upload got
+            # there first and a worker already holds the job.
+            if requeue_pdf_job(persisted_id(job.job_id), job.attempts):
+                queued += 1
+            else:
+                already_queued += 1
         elif job.status is PdfIngestStatus.done:
             already_parsed += 1
         else:

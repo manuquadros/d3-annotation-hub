@@ -3036,6 +3036,9 @@ class D3TextDB:
         write: SQLite serializes the two statements, so a second worker racing
         for the queue re-runs the subquery against the first one's result and
         picks a different row or none at all.
+
+        The ``attempts`` on the returned job is the lease's epoch, which the
+        terminal transitions fence on: see :meth:`complete_pdf_job`.
         """
         oldest_pending = (
             select(col(PdfIngestJob.job_id))
@@ -3061,24 +3064,41 @@ class D3TextDB:
             session.commit()
             return job
 
-    def complete_pdf_job(self, job_id: int, reference_id: int) -> None:
+    def complete_pdf_job(
+        self, job_id: int, reference_id: int, attempt: int
+    ) -> bool:
         """Record a finished parse and queue its article in every subscriber.
 
         The link-up shares a transaction with the status change so a project
         subscribing concurrently cannot fall between the two: it is either
         already visible here, or it reads ``done`` and links itself.
+
+        :param attempt: ``attempts`` as the lease reported it. A reclaim that
+            hands the job to a second worker bumps that counter, so the
+            reclaimed worker's completion matches no row here instead of
+            overwriting the reference the second one recorded — which would
+            leave the first worker's ``ProjectReference`` rows behind and the
+            article twice in every subscriber's queue.
+        :return: Whether the job was still this caller's to finish. ``False``
+            wrote nothing at all.
         """
         with Session(self.engine) as session:
-            session.execute(
+            matched = session.scalar(
                 update(PdfIngestJob)
-                .where(col(PdfIngestJob.job_id) == job_id)
+                .where(
+                    col(PdfIngestJob.job_id) == job_id,
+                    col(PdfIngestJob.attempts) == attempt,
+                )
                 .values(
                     status=PdfIngestStatus.done,
                     reference_id=reference_id,
                     leased_at=None,
                     error=None,
                 )
+                .returning(col(PdfIngestJob.job_id))
             )
+            if matched is None:
+                return False
             subscribers = session.scalars(
                 select(col(PdfJobProject.project_id)).where(
                     col(PdfJobProject.job_id) == job_id
@@ -3091,34 +3111,55 @@ class D3TextDB:
                     .on_conflict_do_nothing()
                 )
             session.commit()
+            return True
 
-    def fail_pdf_job(self, job_id: int, error: str) -> None:
-        """Record a parse that will not be retried."""
+    def fail_pdf_job(self, job_id: int, error: str, attempt: int) -> bool:
+        """Record a parse that will not be retried.
+
+        :param attempt: the lease's epoch, as :meth:`complete_pdf_job`.
+        :return: Whether the job was still this caller's to fail.
+        """
         with Session(self.engine) as session:
-            session.execute(
+            matched = session.scalar(
                 update(PdfIngestJob)
-                .where(col(PdfIngestJob.job_id) == job_id)
+                .where(
+                    col(PdfIngestJob.job_id) == job_id,
+                    col(PdfIngestJob.attempts) == attempt,
+                )
                 .values(
                     status=PdfIngestStatus.failed, error=error, leased_at=None
                 )
+                .returning(col(PdfIngestJob.job_id))
             )
             session.commit()
+            return matched is not None
 
-    def requeue_pdf_job(self, job_id: int) -> None:
+    def requeue_pdf_job(self, job_id: int, attempt: int) -> bool:
         """Return a job to the queue for another attempt.
 
         ``attempts`` is left alone: the lease counts the tries, so clearing it
-        here would let a job that fails on every attempt cycle forever.
+        here would let a job that fails on every attempt cycle forever — and
+        the terminal transitions fence on that same counter.
+
+        :param attempt: the lease's epoch, as :meth:`complete_pdf_job`. A
+            reclaimed worker must not return a job to the queue while the
+            worker that replaced it is still parsing it.
+        :return: Whether the job was still this caller's to requeue.
         """
         with Session(self.engine) as session:
-            session.execute(
+            matched = session.scalar(
                 update(PdfIngestJob)
-                .where(col(PdfIngestJob.job_id) == job_id)
+                .where(
+                    col(PdfIngestJob.job_id) == job_id,
+                    col(PdfIngestJob.attempts) == attempt,
+                )
                 .values(
                     status=PdfIngestStatus.pending, leased_at=None, error=None
                 )
+                .returning(col(PdfIngestJob.job_id))
             )
             session.commit()
+            return matched is not None
 
     def reclaim_stale_leases(self, older_than: timedelta) -> int:
         """Requeue leases held longer than ``older_than``, whose worker died.

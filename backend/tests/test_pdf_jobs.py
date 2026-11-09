@@ -40,7 +40,9 @@ def test_a_pdf_travels_from_enqueue_to_done(db, make_project):
     assert leased.job_id == job.job_id
 
     reference_id = _reference(db)
-    operations.complete_pdf_job(job.job_id, reference_id)
+    assert operations.complete_pdf_job(
+        job.job_id, reference_id, leased.attempts
+    )
 
     listed = queries.list_pdf_jobs_for_project(project_id)
     assert [(j.job_id, j.status) for j in listed] == [
@@ -56,10 +58,10 @@ def test_a_failed_pdf_can_be_requeued_and_a_dead_lease_reclaimed(
     job, _ = operations.enqueue_pdf_job("sha-a", "/staged/a.pdf", project_id)
 
     operations.lease_next_pdf_job()
-    operations.fail_pdf_job(job.job_id, "not a PDF")
+    assert operations.fail_pdf_job(job.job_id, "not a PDF", 1)
     assert queries.list_pdf_jobs_for_project(project_id)[0].error == "not a PDF"
 
-    operations.requeue_pdf_job(job.job_id)
+    assert operations.requeue_pdf_job(job.job_id, 1)
     operations.lease_next_pdf_job()
     assert operations.reclaim_stale_leases(timedelta(seconds=-1)) == 1
 
