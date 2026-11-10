@@ -165,7 +165,15 @@ class TestUpload:
             "queued": 1,
             "already_queued": 0,
             "already_parsed": 0,
-            "rejected": ["evil.pdf"],
+            "rejected": [
+                {
+                    "filename": "evil.pdf",
+                    "reason": (
+                        "Not a PDF — save the document as a PDF and upload "
+                        "it again."
+                    ),
+                }
+            ],
         }
         assert len(db.list_pdf_jobs_for_project(setup["project_id"])) == 1
 
@@ -180,7 +188,10 @@ class TestUpload:
             [("big.pdf", _pdf(b"x" * 1024), "application/pdf")],
         )
 
-        assert r.json()["rejected"] == ["big.pdf"]
+        [refused] = r.json()["rejected"]
+        assert refused["filename"] == "big.pdf"
+        # The per-file cap, not the batch budget, is what this file hit.
+        assert "for one file" in refused["reason"]
         assert db.list_pdf_jobs_for_project(setup["project_id"]) == []
         assert list(setup["staging"].iterdir()) == []
 
@@ -200,7 +211,10 @@ class TestUpload:
         )
 
         assert r.json()["queued"] == 1
-        assert r.json()["rejected"] == ["b.pdf"]
+        [refused] = r.json()["rejected"]
+        assert refused["filename"] == "b.pdf"
+        # The batch ran out of budget; the file itself is well under the cap.
+        assert "separate batch" in refused["reason"]
         assert len(db.list_pdf_jobs_for_project(setup["project_id"])) == 1
 
     def test_unknown_project_is_404(self, db, client, make_user, staging):
@@ -252,6 +266,13 @@ class TestPdfJobs:
                 "reference_id": None,
             }
         ]
+
+    def test_unknown_project_is_404(self, db, client, make_user, staging):
+        admin_auth = make_user(
+            "jobs-admin@pdf-test.example", "admin-secret", can_manage=True
+        )
+        r = client.get("/projects/9999/pdf-jobs", headers=admin_auth)
+        assert r.status_code == 404
 
     def test_non_manager_is_forbidden(self, setup, client):
         r = client.get(

@@ -59,9 +59,10 @@ export function describeUpload(result: PdfUploadResult): string {
         parts.push(`${result.already_queued} already in the queue`);
     if (result.already_parsed > 0)
         parts.push(`${result.already_parsed} already parsed and linked`);
-    if (result.rejected.length > 0)
-        parts.push(
-            `rejected (not a readable PDF): ${result.rejected.join(", ")}`,
-        );
-    return `${parts.join("; ")}.`;
+    // Each refusal keeps its own sentence: the reasons differ per file, and
+    // the backend writes them for the manager to read unchanged.
+    const refused = result.rejected.map(
+        ({ filename, reason }) => `${filename}: ${reason}`,
+    );
+    return [`${parts.join("; ")}.`, ...refused].join(" ");
 }

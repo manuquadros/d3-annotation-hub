@@ -1925,6 +1925,24 @@
         "title": "ReferenceOut",
         "type": "object"
       },
+      "RejectedPdf": {
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "reason"
+        ],
+        "title": "RejectedPdf",
+        "type": "object"
+      },
       "RelationIn": {
         "properties": {
           "object": {
@@ -2158,7 +2176,7 @@
           },
           "rejected": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/RejectedPdf"
             },
             "title": "Rejected",
             "type": "array"

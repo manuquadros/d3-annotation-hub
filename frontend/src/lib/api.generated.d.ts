@@ -1758,6 +1758,13 @@ export interface components {
             /** Year */
             year: number;
         };
+        /** RejectedPdf */
+        RejectedPdf: {
+            /** Filename */
+            filename: string;
+            /** Reason */
+            reason: string;
+        };
         /** RelationIn */
         RelationIn: {
             /** Object */
@@ -1857,7 +1864,7 @@ export interface components {
             /** Queued */
             queued: number;
             /** Rejected */
-            rejected: string[];
+            rejected: components["schemas"]["RejectedPdf"][];
         };
         /**
          * User

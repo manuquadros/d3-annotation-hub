@@ -111,15 +111,18 @@ describe("annotateHref", () => {
 });
 
 describe("describeUpload", () => {
-    test("names every rejected file", () => {
-        expect(
-            describeUpload({
-                queued: 1,
-                already_queued: 0,
-                already_parsed: 0,
-                rejected: ["notes.txt"],
-            }),
-        ).toContain("notes.txt");
+    test("gives each rejected file its own reason", () => {
+        const line = describeUpload({
+            queued: 1,
+            already_queued: 0,
+            already_parsed: 0,
+            rejected: [
+                { filename: "notes.txt", reason: "Not a PDF." },
+                { filename: "big.pdf", reason: "Larger than the limit." },
+            ],
+        });
+        expect(line).toContain("notes.txt: Not a PDF.");
+        expect(line).toContain("big.pdf: Larger than the limit.");
     });
 });
 

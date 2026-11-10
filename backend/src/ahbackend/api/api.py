@@ -1642,11 +1642,17 @@ _PDF_CHUNK = 1024 * 1024
 _PDF_MAGIC = b"%PDF-"
 
 
+class RejectedPdf(BaseModel):
+    filename: str
+    #: User-facing prose: the Import PDFs page shows it to the manager as-is.
+    reason: str
+
+
 class UploadPdfsResponse(BaseModel):
     queued: int
     already_queued: int
     already_parsed: int
-    rejected: list[str]
+    rejected: list[RejectedPdf]
 
 
 class PdfJobOut(BaseModel):
@@ -1658,9 +1664,22 @@ class PdfJobOut(BaseModel):
     reference_id: int | None
 
 
+def _size_limit_reason(budget: int) -> str:
+    """Explain which of the two size caps turned a file away."""
+    if budget < MAX_PDF_BYTES:
+        return (
+            f"Over the {MAX_PDF_BATCH_BYTES // 1024 // 1024} MB limit for one "
+            "upload — send this file in a separate batch."
+        )
+    return (
+        f"Larger than the {MAX_PDF_BYTES // 1024 // 1024} MB limit for one "
+        "file — split it or upload a smaller scan."
+    )
+
+
 async def _stage_pdf(
     file: StreamedUpload, budget: int
-) -> tuple[pathlib.Path, str, int] | None:
+) -> tuple[pathlib.Path, str, int] | str:
     """Copy an upload into the staging directory under its SHA-256.
 
     The client-supplied name and content type are not evidence of anything, so
@@ -1670,12 +1689,12 @@ async def _stage_pdf(
 
     :param budget: Bytes still available to this batch; the copy is abandoned
         when either it or the per-file cap is passed.
-    :return: The staged path, hex digest and byte count, or ``None`` if the
-        upload is not a PDF or is too large.
+    :return: The staged path, hex digest and byte count, or the reason the
+        upload was refused.
     """
     header = await file.read(len(_PDF_MAGIC))
     if header != _PDF_MAGIC:
-        return None
+        return "Not a PDF — save the document as a PDF and upload it again."
 
     PDF_STAGING_DIR.mkdir(parents=True, exist_ok=True)
     cap = min(MAX_PDF_BYTES, budget)
@@ -1689,7 +1708,7 @@ async def _stage_pdf(
             while chunk:
                 written += len(chunk)
                 if written > cap:
-                    return None
+                    return _size_limit_reason(budget)
                 digest.update(chunk)
                 staged.write(chunk)
                 chunk = await file.read(_PDF_CHUNK)
@@ -1726,13 +1745,15 @@ async def upload_project_pdfs(
     queued = 0
     already_queued = 0
     already_parsed = 0
-    rejected: list[str] = []
+    rejected: list[RejectedPdf] = []
     budget = MAX_PDF_BATCH_BYTES
 
     for file in files:
         staged = await _stage_pdf(file, budget)
-        if staged is None:
-            rejected.append(file.filename or "")
+        if isinstance(staged, str):
+            rejected.append(
+                RejectedPdf(filename=file.filename or "", reason=staged)
+            )
             continue
         path, sha256, written = staged
         budget -= written
@@ -1765,6 +1786,8 @@ def get_project_pdf_jobs(
     _: Annotated[User, Depends(users.require_manager)],
 ) -> list[PdfJobOut]:
     """Report the PDF ingest jobs this project is waiting on."""
+    if get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     return [
         PdfJobOut.model_validate(job)
         for job in list_pdf_jobs_for_project(project_id)

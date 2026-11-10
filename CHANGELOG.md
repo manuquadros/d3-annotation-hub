@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A PDF refused during an upload now says why it was refused — it is not a PDF, it is over the size limit for one file, or the batch had no room left for it — instead of listing the filename with no explanation.
+- Asking for the import progress of a project that does not exist now says so, instead of answering as though the project were there with nothing queued.
 - An uploaded PDF can no longer end up in a project's annotation queue twice. When a document took long enough that its parse was picked up a second time, both copies were added; now only one is, and the parse that lost the document is reported instead of being silently dropped.
 - An article imported from a PDF no longer shows a year of "0" where it has no year. The year is now left blank, like the journal, volume and pages a PDF does not carry, in the article header, the curation queue and header, and the project documents table.
 - An article whose stored text cannot be parsed now reports that plainly instead of opening as a blank article with no explanation.
