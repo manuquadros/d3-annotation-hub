@@ -368,9 +368,11 @@ one are what it means.
 
 The limit applies to the whole batch, not to one file: 64 MB holds roughly
 fifteen of the 0.5–4 MB PDFs a manager uploads at a time. Two things bound how
-far to raise it. The frontend reads the entire batch into memory before
-forwarding it, so this limit is also the memory a single upload can claim on a
-2 GB VM. And the backend enforces caps of its own on one file and on one batch
+far to raise it. The frontend forwards the batch to the backend as it arrives
+rather than reading it in first, so an upload costs the frontend process a
+little over the batch's own size rather than several times it — still memory
+one import can claim on a 2 GB VM, so raise this with concurrent imports in
+mind. And the backend enforces caps of its own on one file and on one batch
 (`MAX_PDF_BYTES` and `MAX_PDF_BATCH_BYTES` in `ahbackend.api.api`), which no
 edge setting can lift — past those the upload is refused with a per-file reason
 instead of a 413.
