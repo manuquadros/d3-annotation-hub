@@ -226,6 +226,7 @@ class D3TextDB:
         SQLModel.metadata.create_all(self.engine)
         self._migrate_fk_on_update_cascade()
         self._migrate_reference_body_format()
+        self._migrate_pdf_queue_index()
         self._setup_fts()
 
     def __del__(self) -> None:
@@ -339,6 +340,18 @@ class D3TextDB:
                 "ALTER TABLE reference ADD COLUMN body_format "
                 f"{sql_type} NOT NULL DEFAULT '{BodyFormat.jats.value}'"
             )
+
+    def _migrate_pdf_queue_index(self) -> None:
+        """Add the ingest queue's index to databases that predate it.
+
+        ``create_all`` skips a table it already finds — indexes included — so
+        an index added to an existing model needs its own step. Built from the
+        model's own metadata so the definition keeps one home.
+        """
+        table = SQLModel.metadata.tables["pdf_ingest_job"]
+        with self.engine.begin() as conn:
+            for index in table.indexes:
+                index.create(conn, checkfirst=True)
 
     def _entity_fk_needs_cascade(self, table: str) -> bool:
         with self.engine.connect() as conn:

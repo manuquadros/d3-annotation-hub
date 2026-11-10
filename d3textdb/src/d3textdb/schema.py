@@ -322,6 +322,21 @@ class PdfIngestJob(SQLModel, table=True):
     """
 
     __tablename__ = "pdf_ingest_job"
+    # The lease seeks the pending partition and takes its oldest row; the
+    # implicit trailing rowid supplies the job_id tiebreak, so the ORDER BY
+    # needs no sort. The reclaim sweep gets its seek from the status prefix
+    # alone and filters leased_at row by row: the leased partition is bounded
+    # by the number of live workers, not by the archive, so a second index on
+    # (status, leased_at) would narrow a handful of rows to a handful while
+    # adding a b-tree to maintain on every lease and every terminal
+    # transition.
+    __table_args__ = (
+        Index(
+            "ix_pdf_ingest_job_status_created_at",
+            "status",
+            "created_at",
+        ),
+    )
 
     job_id: int | None = Field(default=None, primary_key=True)
     pdf_sha256: str = Field(unique=True)

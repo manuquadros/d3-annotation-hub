@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, col, select, update
 
 from d3textdb import D3TextDB
@@ -427,3 +428,80 @@ def test_archiving_a_project_drops_its_subscription_only(db: D3TextDB):
 
     assert db.list_pdf_jobs_for_project(1) == []
     assert [j.job_id for j in db.list_pdf_jobs_for_project(2)] == [job.job_id]
+
+
+_QUEUE_INDEX = "ix_pdf_ingest_job_status_created_at"
+
+
+def _plan_of(db: D3TextDB, run: Callable[[], object]) -> str:
+    """Return the query plan of the UPDATE ``run`` executes on the queue.
+
+    The statement is captured off the engine rather than re-typed, so the
+    assertion cannot drift from the query the method actually runs.
+    """
+    captured: list[tuple[str, object]] = []
+
+    @event.listens_for(db.engine, "before_cursor_execute")
+    def _cap(conn, cursor, statement, params, context, executemany):  # noqa: ANN001
+        upper = statement.lstrip().upper()
+        if "PDF_INGEST_JOB" in upper and upper.startswith("UPDATE"):
+            captured.append((statement, params))
+
+    try:
+        run()
+    finally:
+        event.remove(db.engine, "before_cursor_execute", _cap)
+
+    assert captured, "no UPDATE on pdf_ingest_job was executed"
+    statement, params = captured[-1]
+    with db.engine.connect() as conn:
+        return " | ".join(
+            str(row[-1])
+            for row in conn.exec_driver_sql(
+                "EXPLAIN QUERY PLAN " + statement, params
+            ).fetchall()
+        )
+
+
+def test_leasing_seeks_the_queue_index(db: D3TextDB):
+    """The lease seeks the pending partition through the composite index and
+    needs no sort, instead of scanning every job ever ingested."""
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+
+    plan = _plan_of(db, db.lease_next_pdf_job)
+
+    assert f"SEARCH pdf_ingest_job USING COVERING INDEX {_QUEUE_INDEX}" in plan
+    assert "TEMP B-TREE FOR ORDER BY" not in plan, plan
+
+
+def test_the_reclaim_sweep_seeks_the_queue_index(db: D3TextDB):
+    """The sweep seeks the leased partition through the index's status prefix
+    rather than scanning the archive; leased_at is filtered within it."""
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.lease_next_pdf_job()
+
+    plan = _plan_of(db, lambda: db.reclaim_stale_leases(timedelta(hours=2)))
+
+    assert f"SEARCH pdf_ingest_job USING INDEX {_QUEUE_INDEX}" in plan
+
+
+def test_the_queue_index_is_added_to_a_database_that_predates_it(
+    tmp_path: Path,
+):
+    """Opening an older database creates the queue index.
+
+    ``create_all`` skips a table it already finds, indexes included, so without
+    the migration the index would never reach a database carrying data.
+    Dropping it reproduces that database.
+    """
+    path = tmp_path / "legacy.db"
+    db = _make_db(D3TextDB(path=path))
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql(f"DROP INDEX {_QUEUE_INDEX}")
+    db.engine.dispose()
+
+    reopened = D3TextDB(path=path)
+
+    plan = _plan_of(reopened, reopened.lease_next_pdf_job)
+    assert f"SEARCH pdf_ingest_job USING COVERING INDEX {_QUEUE_INDEX}" in plan
