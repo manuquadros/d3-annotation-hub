@@ -1,4 +1,7 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { render, fireEvent, waitFor } from "@testing-library/svelte";
 import {
     annotateHref,
@@ -302,5 +305,34 @@ describe("PDF import page — upload", () => {
         await vi.advanceTimersByTimeAsync(10_000);
 
         expect(fetchMock).toHaveBeenCalledTimes(reads);
+    });
+});
+
+describe("PDF import — user guide", () => {
+    const routes = resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        "../../routes",
+    );
+    // Collapsed: the page is hard-wrapped, so a sentence spans lines.
+    const guide = readFileSync(
+        resolve(routes, "docs/management/+page.svx"),
+        "utf-8",
+    ).replace(/\s+/g, " ");
+
+    test("the management guide documents the import workflow", () => {
+        expect(guide).toContain("## Importing PDFs ");
+        // The four things the section owes a manager, each pinned by the word
+        // a reader would search for rather than by a sentence.
+        expect(guide).toMatch(/annotation queue as its own document finishes/);
+        expect(guide).toMatch(/does not interrupt/);
+        expect(guide).toMatch(/Uploading the same file again/);
+        expect(guide).toMatch(/too large/);
+    });
+
+    test("the page the guide sends a manager to is in the sidebar", () => {
+        const layout = readFileSync(resolve(routes, "+layout.svelte"), "utf-8");
+        expect(guide).toContain("**Import PDFs**");
+        expect(layout).toContain("Import PDFs");
+        expect(layout).toContain("/pdfs");
     });
 });

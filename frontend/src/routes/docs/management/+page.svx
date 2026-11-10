@@ -22,6 +22,46 @@ In the **Documents** list, click the **×** button at the end of any row to remo
 that article from the project. Removing an article does not delete it from the
 system; it only removes it from this project's queue.
 
+## Importing PDFs
+
+An article that cannot be fetched by PubMed ID or DOI can be added as a PDF. Go
+to **Import PDFs** in the sidebar, click **Browse…**, pick one or more files, and
+click **Upload PDFs**.
+
+Uploading only hands the files over. They are read on the server afterwards, one
+document at a time, and each article joins the annotation queue as its own
+document finishes — the first articles can be annotated while the rest of the
+batch is still being read. Closing the page or navigating away does not interrupt
+that, and reopening **Import PDFs** shows the same documents again.
+
+A line under the form reports what the upload did: how many documents were
+queued, how many were already in the queue, how many had already been read, and
+any files that could not be accepted. Uploading a PDF this project already
+imported does not read it a second time, and one that another project had already
+read joins this project's queue straight away.
+
+### Following a batch
+
+**Parsing queue** lists every PDF this project has queued, with a progress bar
+over the whole batch. Each document is shown as queued, as being read, as
+finished, or as failed. A finished document carries a link that opens it in the
+annotation queue.
+
+An article recovered from a PDF keeps the title, authors and DOI found in the
+document. Journal, volume, pages and year stay blank, because a PDF does not
+carry them.
+
+### When a document fails
+
+A failed document is listed with the reason its parse gave; the upload itself
+succeeded. Uploading the same file again puts it back in the queue for another
+attempt — worth doing when the reason looks temporary, and pointless when the
+document itself cannot be read.
+
+If an upload is refused as too large, it went over the size the server accepts.
+Ask an administrator to raise that limit; it is a deployment setting, not
+something this page can change.
+
 ## Managing ontologies
 
 Under **Ontologies** you can import OWL files that define the entity types and
