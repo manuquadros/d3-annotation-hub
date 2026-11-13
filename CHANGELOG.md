@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reopening an article imported from a PDF no longer re-downloads its figures: the browser keeps them for a week, and when it does check back the server confirms them without resending the images. An article with 12 figures re-transferred 2.1 MB on every visit before, and none of it now.
 - Tables and figure captions in an article now stand apart from the surrounding text: tables get ruled cells, a shaded header row and a bold caption above them, figure captions and table footnotes read smaller and greyer than body prose. Applies to articles from PubMed and from an imported PDF alike.
 - A reference with no PubMed ID no longer fails to load: the frontend required one, while the backend has always allowed a DOI-identified article to omit it. The frontend's wire types are now generated from the backend's OpenAPI schema (`pnpm gen:api`) rather than hand-mirrored.
 - The `/reference/` and `/save/` endpoints now send and accept the annotation as a JSON object instead of a JSON string wrapped in one, and every endpoint declares its response shape. The OpenAPI schema therefore describes the whole API; `pdm run openapi` writes it to `openapi.json`.

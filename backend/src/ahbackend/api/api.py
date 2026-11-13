@@ -48,6 +48,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from starlette.datastructures import UploadFile as StreamedUpload
+from starlette.staticfiles import NotModifiedResponse
 from xkcdpass import xkcd_password as xp
 from xmlparser import (
     XMLSyntaxError,
@@ -1800,14 +1801,24 @@ def get_project_pdf_jobs(
 _PDF_SHA_RE = re.compile(r"[0-9a-f]{64}")
 _PDF_ASSET_RE = re.compile(r"[0-9]{3,}\.png")
 
+# A crop is immutable for the life of its path: the sink empties the whole
+# document directory per parse, and the job it is keyed on is unique per PDF
+# and never leased again once done — so no directory a served article points
+# at is ever rewritten. A week rather than a year all the same, so that a
+# directory rewritten out from under a live article heals by itself.
+# ``private`` because the response is member-gated: a shared cache holding one
+# member's copy would hand it to whoever asked next.
+_CROP_CACHE_CONTROL = "private, max-age=604800"
+
 
 @app.get("/pdf-assets/{pdf_sha256}/{asset}", response_class=FileResponse)
 def fetch_pdf_asset(
     pdf_sha256: str,
     asset: str,
+    request: Request,
     current_user: Annotated[User, Depends(users.get_current_active_user)],
     user_auth: Annotated[UserAuth | None, Depends(users.get_current_user_auth)],
-) -> FileResponse:
+) -> Response:
     """Serve one figure crop carved out of a parsed PDF.
 
     Gated like the article it belongs to: the crop is part of the body a
@@ -1831,7 +1842,19 @@ def fetch_pdf_asset(
     crop = PDF_ASSET_DIR / pdf_sha256 / asset
     if not crop.is_file():
         raise HTTPException(status_code=404, detail="Asset not found")
-    return FileResponse(crop, media_type="image/png")
+    response = FileResponse(
+        crop,
+        media_type="image/png",
+        stat_result=crop.stat(),
+        headers={"cache-control": _CROP_CACHE_CONTROL},
+    )
+    # ``FileResponse`` publishes an etag but never honours one back, so a
+    # revalidation costs the whole body unless it is answered here. The weaker
+    # ``If-Modified-Since`` is ignored: an etag is always there to be sent, so
+    # nothing ever falls back to the date.
+    if request.headers.get("if-none-match") == response.headers["etag"]:
+        return NotModifiedResponse(response.headers)
+    return response
 
 
 @app.delete("/projects/{project_id}/references/{reference_id}", status_code=204)

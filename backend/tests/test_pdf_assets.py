@@ -147,6 +147,44 @@ class TestServingACrop:
     ):
         assert anon_client.get(f"/pdf-assets/{_SHA}/001.png").status_code == 401
 
+    def test_a_crop_is_cacheable_by_the_reader_but_not_by_a_shared_cache(
+        self, subscribed, client
+    ):
+        """Member-gated bytes: a proxy must not hand one reader's copy on."""
+        member_auth, _ = subscribed
+
+        r = client.get(f"/pdf-assets/{_SHA}/001.png", headers=member_auth)
+
+        assert r.headers["cache-control"] == "private, max-age=604800"
+
+    def test_a_revalidation_carrying_the_served_etag_sends_no_body(
+        self, subscribed, client
+    ):
+        member_auth, _ = subscribed
+        served = client.get(f"/pdf-assets/{_SHA}/001.png", headers=member_auth)
+
+        r = client.get(
+            f"/pdf-assets/{_SHA}/001.png",
+            headers={**member_auth, "If-None-Match": served.headers["etag"]},
+        )
+
+        assert r.status_code == 304
+        assert r.content == b""
+        assert r.headers["cache-control"] == "private, max-age=604800"
+
+    def test_an_etag_from_a_previous_parse_gets_the_current_crop(
+        self, subscribed, client
+    ):
+        member_auth, _ = subscribed
+
+        r = client.get(
+            f"/pdf-assets/{_SHA}/001.png",
+            headers={**member_auth, "If-None-Match": '"stale"'},
+        )
+
+        assert r.status_code == 200
+        assert r.content == _PNG
+
     def test_only_names_the_sink_generates_are_served(
         self, subscribed, client, assets
     ):

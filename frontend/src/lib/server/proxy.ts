@@ -18,6 +18,15 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
     "set-cookie",
 ]);
 
+/**
+ * Validators a browser sends back with a cached copy. Forwarded only by the
+ * routes that ask for it: `fetch` in a `load` function parses what the proxy
+ * returns, and a 304 has no body, so handing every one of the fifty-odd
+ * proxied routes the ability to produce one would break the readers that
+ * assume a body is always there.
+ */
+const CONDITIONAL_REQUEST_HEADERS = ["if-none-match", "if-modified-since"];
+
 export type QueryValue = string | number | boolean | undefined | null;
 
 export interface ProxyOptions {
@@ -29,6 +38,11 @@ export interface ProxyOptions {
     query?: Record<string, QueryValue>;
     /** Time-to-first-byte budget in ms; 0 disables. Defaults to 30s. */
     timeoutMs?: number;
+    /**
+     * Forward `If-None-Match`/`If-Modified-Since` so the backend can answer
+     * 304. Opt in only from a route whose caller can read one.
+     */
+    conditional?: boolean;
 }
 
 /**
@@ -93,6 +107,12 @@ export async function proxy(
         Authorization: `Bearer ${token}`,
         ...options.headers,
     };
+    if (options.conditional) {
+        for (const name of CONDITIONAL_REQUEST_HEADERS) {
+            const value = event.request.headers.get(name);
+            if (value !== null) headers[name] = value;
+        }
+    }
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const controller = timeoutMs > 0 ? new AbortController() : null;

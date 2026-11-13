@@ -105,6 +105,31 @@ describe("migrated route wiring", () => {
         expect(lastCall[0]).toBe(`${API_BASE_URL}/projects/1%2F2/pdf-jobs`);
     });
 
+    it("forwards a conditional request only from the route that opted in", async () => {
+        stub();
+        const conditional = { "If-None-Match": '"abc"' };
+
+        const assetUrl = "http://localhost/api/pdf-assets/x/001.png";
+        await pdfAsset(
+            ev(
+                { sha: "b".repeat(64), asset: "001.png" },
+                assetUrl,
+                new Request(assetUrl, { headers: conditional }),
+            ),
+        );
+        expect(lastCall[1].headers).toHaveProperty("if-none-match", '"abc"');
+
+        const jobsUrl = "http://localhost/api/projects/1/pdf-jobs";
+        await pdfJobs(
+            ev(
+                { id: "1" },
+                jobsUrl,
+                new Request(jobsUrl, { headers: conditional }),
+            ),
+        );
+        expect(lastCall[1].headers).not.toHaveProperty("if-none-match");
+    });
+
     it("pdf upload POST streams the multipart body instead of buffering it", async () => {
         stub();
         const contentType = "multipart/form-data; boundary=----abc123";
