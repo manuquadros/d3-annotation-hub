@@ -8,6 +8,7 @@ in ``conftest.py``.
 
 import pytest
 from d3textdb.schema import PdfIngestStatus, Reference
+from starlette.formparsers import MultiPartParser
 
 import ahbackend.api.api as api_module
 
@@ -51,6 +52,42 @@ def _upload(client, setup, uploads):
         f"/projects/{setup['project_id']}/pdfs",
         headers=setup["manager_auth"],
         files=[("files", upload) for upload in uploads],
+    )
+
+
+_BOUNDARY = "ahtest-multipart-boundary"
+
+
+def _upload_without_length(client, setup, uploads):
+    """POST a batch as a chunked request, declaring no ``Content-Length``.
+
+    The check in front of routing can only act on a length the client
+    declares, so this is how a test reaches the handler's own per-file and
+    per-batch accounting — the layer that measures what is actually written.
+    Handing httpx an iterator instead of bytes is what makes it chunk.
+    """
+    body = (
+        b"".join(
+            (
+                f"--{_BOUNDARY}\r\n"
+                f'Content-Disposition: form-data; name="files"; '
+                f'filename="{filename}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode()
+            + content
+            + b"\r\n"
+            for filename, content, content_type in uploads
+        )
+        + f"--{_BOUNDARY}--\r\n".encode()
+    )
+
+    return client.post(
+        f"/projects/{setup['project_id']}/pdfs",
+        headers={
+            **setup["manager_auth"],
+            "content-type": f"multipart/form-data; boundary={_BOUNDARY}",
+        },
+        content=iter([body]),
     )
 
 
@@ -201,7 +238,9 @@ class TestUpload:
         first = _pdf(b"a")
         monkeypatch.setattr(api_module, "MAX_PDF_BATCH_BYTES", len(first))
 
-        r = _upload(
+        # Declaring no length is what gets this batch past the check in front
+        # of routing and into the mid-batch budget path under test.
+        r = _upload_without_length(
             client,
             setup,
             [
@@ -216,6 +255,36 @@ class TestUpload:
         # The batch ran out of budget; the file itself is well under the cap.
         assert "separate batch" in refused["reason"]
         assert len(db.list_pdf_jobs_for_project(setup["project_id"])) == 1
+
+    def test_over_cap_batch_is_refused_before_the_body_is_parsed(
+        self, setup, client, db, monkeypatch
+    ):
+        # The point of the cap is that nothing is written, so the invariant is
+        # that the multipart parser was never entered — not merely that the
+        # answer was a 413, which a check inside the handler would also give
+        # after the whole batch had been spooled to the temp filesystem.
+        parsed = False
+        parse = MultiPartParser.parse
+
+        async def spy(self):
+            nonlocal parsed
+            parsed = True
+            return await parse(self)
+
+        monkeypatch.setattr(MultiPartParser, "parse", spy)
+        monkeypatch.setattr(api_module, "MAX_PDF_BATCH_BYTES", 64)
+
+        r = _upload(
+            client,
+            setup,
+            [("big.pdf", _pdf(b"x" * 4096), "application/pdf")],
+        )
+
+        assert r.status_code == 413
+        assert "smaller batches" in r.json()["detail"]
+        assert not parsed
+        assert not setup["staging"].exists()
+        assert db.list_pdf_jobs_for_project(setup["project_id"]) == []
 
     def test_unknown_project_is_404(self, db, client, make_user, staging):
         admin_auth = make_user(

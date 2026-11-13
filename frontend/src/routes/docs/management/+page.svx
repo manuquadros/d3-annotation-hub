@@ -58,9 +58,12 @@ succeeded. Uploading the same file again puts it back in the queue for another
 attempt — worth doing when the reason looks temporary, and pointless when the
 document itself cannot be read.
 
-If an upload is refused as too large, it went over the size the server accepts.
-Ask an administrator to raise that limit; it is a deployment setting, not
-something this page can change.
+An upload refused as too large is refused whole: nothing in the batch is
+queued. The message names the limit it reached. If that is the limit on how
+much one batch may carry, split the files into smaller batches and send them
+again. If it is the size limit the deployment puts on any request, ask an
+administrator to raise it; that one is a deployment setting, not something
+this page can change.
 
 ## Managing ontologies
 

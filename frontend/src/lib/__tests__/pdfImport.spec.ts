@@ -259,6 +259,29 @@ describe("PDF import page — upload", () => {
         );
     });
 
+    test("a 413 the backend explains shows its reason, not the canned advice", async () => {
+        const { container } = await submitOneFile(
+            json(
+                {
+                    detail:
+                        "This upload is larger than the 512 MB one batch may " +
+                        "carry. Nothing was queued — send the files in " +
+                        "smaller batches.",
+                },
+                413,
+            ),
+        );
+
+        await waitFor(() => {
+            expect(container.querySelector("p.error")?.textContent).toContain(
+                "smaller batches",
+            );
+        });
+        expect(container.querySelector("p.error")?.textContent).not.toContain(
+            "ask an administrator",
+        );
+    });
+
     test("a queued batch is reported and re-arms the poll", async () => {
         const { container } = await submitOneFile(
             json({
@@ -327,6 +350,15 @@ describe("PDF import — user guide", () => {
         expect(guide).toMatch(/does not interrupt/);
         expect(guide).toMatch(/Uploading the same file again/);
         expect(guide).toMatch(/too large/);
+    });
+
+    test("the guide separates the two refusals an oversized upload gets", () => {
+        // One is the manager's to fix by splitting; the other is a deployment
+        // setting only an administrator can raise. Advising the second for
+        // both is what this pins against.
+        expect(guide).toMatch(/refused whole: nothing in the batch is queued/);
+        expect(guide).toMatch(/split the files into smaller batches/);
+        expect(guide).toMatch(/ask an administrator to raise it/);
     });
 
     test("the page the guide sends a manager to is in the sidebar", () => {

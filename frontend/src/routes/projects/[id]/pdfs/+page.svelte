@@ -1,7 +1,7 @@
 <script lang="ts">
     import "$lib/styles/management.css";
     import ImportProgress from "$lib/components/ImportProgress.svelte";
-    import { errorDetail } from "$lib/utils/http";
+    import { errorDetail, jsonDetail } from "$lib/utils/http";
     import {
         annotateHref,
         describeUpload,
@@ -103,10 +103,13 @@
                 body: form,
             });
             if (res.status === 413) {
-                // nginx and SvelteKit's adapter reject an oversized body
+                // Two layers refuse an oversized upload. The backend sends a
+                // reason of its own, saying the batch is over the cap and to
+                // split it; nginx and SvelteKit's adapter reject the body
                 // themselves, with a gateway page or a bare status line that
                 // says nothing a manager can act on.
                 errorMessage =
+                    (await jsonDetail(res)) ??
                     "The server rejected the upload as too large. This deployment still caps request bodies below a typical PDF — ask an administrator to raise the upload size limit.";
             } else if (!res.ok) {
                 errorMessage = await errorDetail(res);

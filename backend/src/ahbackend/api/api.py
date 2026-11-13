@@ -47,8 +47,10 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from starlette.datastructures import Headers
 from starlette.datastructures import UploadFile as StreamedUpload
 from starlette.staticfiles import NotModifiedResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 from xkcdpass import xkcd_password as xp
 from xmlparser import (
     XMLSyntaxError,
@@ -285,6 +287,60 @@ def render_reference_body_or_reason(
     except Exception:
         return None, BODY_UNAVAILABLE
 
+
+# Only the PDF batch endpoint. A full match, not a search: a sub-resource
+# added under this path later, or a mount prefix in front of it, must not
+# inherit a cap written for the batch upload.
+_PDF_UPLOAD_PATH = re.compile(r"/projects/\d+/pdfs")
+
+
+class DeclaredBodyLimit:
+    """Refuse an over-cap PDF batch before its body is read.
+
+    FastAPI resolves a ``list[UploadFile]`` parameter by calling
+    ``request.form()`` before it solves the route's dependencies and before it
+    calls the handler, so every part is parsed — and rolled out of memory onto
+    the temp filesystem past 1 MiB — before anything a route can express runs.
+    A layer in front of routing is the only place early enough to stop that
+    write.
+
+    Only the declared length, which is the client's word: a request that
+    understates it, or a chunked one that declares none, still reaches the
+    parser. This raises the floor; :func:`_stage_pdf`, which measures the bytes
+    as it writes them, remains the ceiling.
+
+    The ontology import endpoint is deliberately left uncapped: it promises to
+    take NCBITaxon at 1.5 GB+, already spools in bounded chunks through a
+    streaming parser, and a number invented here would be a product limit
+    nobody has asked for.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(
+        self, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        if scope["type"] == "http" and _PDF_UPLOAD_PATH.fullmatch(
+            scope["path"]
+        ):
+            declared = Headers(scope=scope).get("content-length")
+            # The cap is read at call time so that it keeps one home below.
+            if (
+                declared is not None
+                and declared.isdigit()
+                and int(declared) > MAX_PDF_BATCH_BYTES
+            ):
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": _batch_too_large_reason()},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(DeclaredBodyLimit)
 
 origins = ["http://localhost:5173"]
 
@@ -1665,6 +1721,15 @@ class PdfJobOut(BaseModel):
     reference_id: int | None
 
 
+def _batch_too_large_reason() -> str:
+    """Explain a batch turned away whole, before any of it was read."""
+    return (
+        "This upload is larger than the "
+        f"{MAX_PDF_BATCH_BYTES // 1024 // 1024} MB one batch may carry. "
+        "Nothing was queued — send the files in smaller batches."
+    )
+
+
 def _size_limit_reason(budget: int) -> str:
     """Explain which of the two size caps turned a file away."""
     if budget < MAX_PDF_BYTES:
@@ -1687,6 +1752,11 @@ async def _stage_pdf(
     the file is identified by its header bytes and measured as it is written.
     Annotated with Starlette's ``UploadFile`` rather than FastAPI's subclass
     because that is what the multipart parser actually constructs.
+
+    :class:`DeclaredBodyLimit` turns a batch away on its declared length
+    before any of this runs, but a client that understates ``Content-Length``
+    or sends a chunked request declaring none gets here anyway, so the
+    accounting below is what actually bounds what is written.
 
     :param budget: Bytes still available to this batch; the copy is abandoned
         when either it or the per-file cap is passed.
