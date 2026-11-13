@@ -180,11 +180,9 @@ class TestUpload:
         assert requeued.job_id == job.job_id
         assert requeued.status is PdfIngestStatus.pending
         assert requeued.error is None
-        # The worker reads source_path, so the re-staged bytes must be there.
+        # The worker opens the staged file named after the job's hash, so the
+        # re-staged bytes must be back under that name.
         assert setup["staging"].joinpath(f"{job.pdf_sha256}.pdf").exists()
-        assert requeued.source_path == str(
-            setup["staging"] / f"{job.pdf_sha256}.pdf"
-        )
 
     def test_non_pdf_is_rejected_by_magic_bytes_not_by_name(
         self, setup, client, db

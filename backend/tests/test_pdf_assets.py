@@ -87,6 +87,10 @@ class TestTheWorkerWiring:
     ):
         project_id = make_project()
         operations.enqueue_pdf_job(_SHA, "/staged/a.pdf", project_id)
+        # The worker opens the staged file named after the job's hash, not
+        # whatever path the row was enqueued with.
+        monkeypatch.setattr(pdf_worker, "PDF_STAGING_DIR", tmp_path)
+        (tmp_path / f"{_SHA}.pdf").write_bytes(b"%PDF-1.7\n")
         monkeypatch.setattr(
             pdf_worker, "lightonocr_pdf_to_document", _parse_one_figure
         )

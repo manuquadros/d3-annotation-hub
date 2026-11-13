@@ -1789,8 +1789,9 @@ async def _stage_pdf(
             os.unlink(tmp_path)
 
     # Naming the staged copy after the hash — which is also the job key — is
-    # what lets a re-upload restore the bytes at the exact path an existing job
-    # row already points at, however long ago that row was written.
+    # what lets a re-upload restore the bytes where the worker looks for them:
+    # it derives the path from the staging directory it is configured with now,
+    # so only the name has to agree, not the directory the row was written in.
     sha256 = digest.hexdigest()
     final = PDF_STAGING_DIR / f"{sha256}.pdf"
     os.replace(tmp_path, final)

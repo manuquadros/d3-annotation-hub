@@ -89,8 +89,20 @@ class _FakeOcr(OcrModel):
 
 
 @pytest.fixture()
-def queued(db, make_project):
-    """A project with one pending job, and the project's id."""
+def staging(tmp_path, monkeypatch):
+    """The staging directory the worker derives each job's path from."""
+    monkeypatch.setattr(pdf_worker, "PDF_STAGING_DIR", tmp_path)
+    (tmp_path / f"{_SHA}.pdf").write_bytes(b"%PDF-1.7\n")
+    return tmp_path
+
+
+@pytest.fixture()
+def queued(db, make_project, staging):
+    """A project with one pending job, and the project's id.
+
+    The row's ``source_path`` deliberately points somewhere else: what the
+    worker opens is the staged file named after the job's hash.
+    """
     project_id = make_project()
     operations.enqueue_pdf_job(_SHA, "/staged/a.pdf", project_id)
     return project_id
@@ -294,6 +306,53 @@ def test_a_lease_lost_mid_parse_keeps_the_article_out_of_the_queue(
     assert "reclaimed mid-parse" in caplog.text
 
 
+class TestAMovedStagingDirectory:
+    """The worker reads the configuration, not the path the row remembers.
+
+    ``enqueue_pdf_job`` writes ``source_path`` once and never rewrites it, so
+    every job enqueued before the directory moved would otherwise send the
+    worker to a file that is not there.
+    """
+
+    def test_a_job_enqueued_before_the_move_is_still_parsed(
+        self, db, make_project, tmp_path, monkeypatch
+    ):
+        project_id = make_project()
+        operations.enqueue_pdf_job(
+            _SHA, str(tmp_path / "old" / f"{_SHA}.pdf"), project_id
+        )
+        moved = tmp_path / "new"
+        moved.mkdir()
+        (moved / f"{_SHA}.pdf").write_bytes(b"%PDF-1.7\n")
+        monkeypatch.setattr(pdf_worker, "PDF_STAGING_DIR", moved)
+
+        def _parse(pdf_path, *, ocr=None, encode_image=None):
+            # Reading it is the point: a path that merely looks right but
+            # names no file would pass an equality check.
+            assert pathlib.Path(pdf_path).read_bytes()
+            return _document()
+
+        monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+        assert pdf_worker.run_once(_FakeOcr(), _ASSETS)
+        assert _job(project_id).status is PdfIngestStatus.done
+
+    def test_a_job_whose_file_is_gone_fails_with_an_instruction(
+        self, queued, staging, monkeypatch, caplog
+    ):
+        """Moving the directory without its files strands the job.
+
+        It must say so in the one place a manager looks, rather than surface
+        as whatever the parser makes of a path naming nothing.
+        """
+        (staging / f"{_SHA}.pdf").unlink()
+        with caplog.at_level(logging.WARNING):
+            assert _run(monkeypatch, _FakeOcr(), _document())
+        job = _job(queued)
+        assert job.status is PdfIngestStatus.failed
+        assert job.error == pdf_worker._MISSING_PDF_ERROR
+        assert "no staged file" in caplog.text
+
+
 class TestARestartMidParse:
     """A worker killed mid-parse runs no Python: the lease outlives it.
 
@@ -352,7 +411,7 @@ class TestSplitDocument:
 
 
 def test_another_writer_commits_while_a_parse_is_in_flight(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, staging
 ):
     """The parse has to run with no transaction open.
 

@@ -23,7 +23,7 @@ from manuscribe import (
 )
 from manuscribe.pipeline import OcrModel
 
-from ahbackend.config import PDF_ASSET_DIR, VLLM_URL
+from ahbackend.config import PDF_ASSET_DIR, PDF_STAGING_DIR, VLLM_URL
 from ahbackend.db.operations import (
     complete_pdf_job,
     fail_pdf_job,
@@ -60,6 +60,14 @@ _MAX_LEASE_ATTEMPTS = 3
 _RECLAIM_ERROR = (
     "This PDF was handed to the worker repeatedly and no parse of it ever "
     "finished. Upload it again to retry it."
+)
+
+# What a manager reads for a job whose staged PDF is not on disk. Re-uploading
+# the same bytes restores the file under the same name and returns the job to
+# the queue, so that is the whole remedy.
+_MISSING_PDF_ERROR = (
+    "The uploaded PDF is no longer in the staging directory. Upload it again "
+    "to retry it."
 )
 
 # Root-relative on purpose: the hostname would otherwise be frozen into body
@@ -220,9 +228,21 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
     if job is None:
         return False
     job_id = persisted_id(job.job_id)
+    # Derived here rather than read off the job: the row's ``source_path``
+    # records where the upload was staged and is never rewritten, so a job
+    # enqueued before the staging directory moved still points into the old
+    # one. The name is the hash the job is keyed on, so the current directory
+    # is all that is needed to find the file.
+    source = PDF_STAGING_DIR / f"{job.pdf_sha256}.pdf"
+    if not source.is_file():
+        _log.warning("PDF job %d has no staged file at %s", job_id, source)
+        warn_if_reclaimed(
+            fail_pdf_job(job_id, _MISSING_PDF_ERROR, job.attempts), job_id
+        )
+        return True
     try:
         doc = lightonocr_pdf_to_document(
-            job.source_path,
+            source,
             ocr=ocr,
             encode_image=asset_sink(asset_dir, job.pdf_sha256),
         )
