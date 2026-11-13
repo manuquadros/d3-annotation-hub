@@ -483,7 +483,9 @@ def get_curated_annotation(
     return result.pointers, result.relations
 
 
-def list_pdf_jobs_for_project(project_id: int) -> list[PdfIngestJob]:
+def list_pdf_jobs_for_project(
+    project_id: int,
+) -> list[tuple[PdfIngestJob, str | None]]:
     return annodb.list_pdf_jobs_for_project(project_id)
 
 

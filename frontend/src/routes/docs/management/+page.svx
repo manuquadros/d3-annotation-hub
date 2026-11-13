@@ -43,9 +43,9 @@ read joins this project's queue straight away.
 ### Following a batch
 
 **Parsing queue** lists every PDF this project has queued, with a progress bar
-over the whole batch. Each document is shown as queued, as being read, as
-finished, or as failed. A finished document carries a link that opens it in the
-annotation queue.
+over the whole batch. Each row is named with the file you uploaded, and shows
+the document as queued, as being read, as finished, or as failed. A finished
+document carries a link that opens it in the annotation queue.
 
 An article recovered from a PDF keeps the title, authors and DOI found in the
 document. Journal, volume, pages and year stay blank, because a PDF does not

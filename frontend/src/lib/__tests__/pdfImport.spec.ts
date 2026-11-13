@@ -18,7 +18,14 @@ function job(
     status: PdfJob["status"],
     extra: Partial<PdfJob> = {},
 ): PdfJob {
-    return { job_id, status, error: null, reference_id: null, ...extra };
+    return {
+        job_id,
+        status,
+        error: null,
+        reference_id: null,
+        filename: null,
+        ...extra,
+    };
 }
 
 const BASE_ACCESS = {
@@ -104,6 +111,14 @@ describe("toImportSteps", () => {
     test("scores a leased document half done so the bar moves on pickup", () => {
         const [leased] = toImportSteps([job(2, "leased")]);
         expect(leased.counts).toEqual({ loaded: 1, total: 2 });
+    });
+
+    test("labels each step with the filename the manager uploaded", () => {
+        const steps = toImportSteps([
+            job(1, "failed", { filename: "smith-2019.pdf" }),
+            job(2, "pending"),
+        ]);
+        expect(steps.map((s) => s.label)).toEqual(["smith-2019.pdf", "PDF #2"]);
     });
 });
 
@@ -348,6 +363,7 @@ describe("PDF import — user guide", () => {
         // a reader would search for rather than by a sentence.
         expect(guide).toMatch(/annotation queue as its own document finishes/);
         expect(guide).toMatch(/does not interrupt/);
+        expect(guide).toMatch(/named with the file you uploaded/);
         expect(guide).toMatch(/Uploading the same file again/);
         expect(guide).toMatch(/too large/);
     });

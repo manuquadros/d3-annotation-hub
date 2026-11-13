@@ -43,10 +43,10 @@ def test_a_pdf_travels_from_enqueue_to_done(db, make_project):
     )
 
     listed = queries.list_pdf_jobs_for_project(project_id)
-    assert [(j.job_id, j.status) for j in listed] == [
+    assert [(j.job_id, j.status) for j, _ in listed] == [
         (job.job_id, PdfIngestStatus.done)
     ]
-    assert listed[0].reference_id == reference_id
+    assert listed[0][0].reference_id == reference_id
 
 
 def test_a_failed_pdf_can_be_requeued_and_a_dead_lease_reclaimed(
@@ -57,12 +57,13 @@ def test_a_failed_pdf_can_be_requeued_and_a_dead_lease_reclaimed(
 
     operations.lease_next_pdf_job()
     assert operations.fail_pdf_job(job.job_id, "not a PDF", 1)
-    assert queries.list_pdf_jobs_for_project(project_id)[0].error == "not a PDF"
+    failed, _ = queries.list_pdf_jobs_for_project(project_id)[0]
+    assert failed.error == "not a PDF"
 
     assert operations.requeue_pdf_job(job.job_id, 1)
     operations.lease_next_pdf_job()
     assert operations.reclaim_leases(3, "no parse ever finished") == (0, 1)
 
-    requeued = queries.list_pdf_jobs_for_project(project_id)[0]
+    requeued, _ = queries.list_pdf_jobs_for_project(project_id)[0]
     assert requeued.status is PdfIngestStatus.pending
     assert requeued.attempts == 2

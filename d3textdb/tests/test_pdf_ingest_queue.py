@@ -444,12 +444,65 @@ def test_listing_a_project_returns_its_jobs_oldest_first(db: D3TextDB):
     second, _ = db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
     other, _ = db.enqueue_pdf_job("sha-c", "/staged/c.pdf", 2)
 
-    assert [job.job_id for job in db.list_pdf_jobs_for_project(1)] == [
+    assert [job.job_id for job, _ in db.list_pdf_jobs_for_project(1)] == [
         first.job_id,
         second.job_id,
     ]
-    assert [job.job_id for job in db.list_pdf_jobs_for_project(2)] == [
+    assert [job.job_id for job, _ in db.list_pdf_jobs_for_project(2)] == [
         other.job_id
+    ]
+
+
+def test_each_project_sees_the_filename_it_uploaded_the_pdf_under(
+    db: D3TextDB,
+):
+    """One shared job, two subscriptions, two names.
+
+    The job is keyed on the bytes, so a filename recorded there would be
+    whichever project uploaded first; it belongs on the subscription.
+    """
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1, "smith-2019.pdf")
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2, "scan 7.pdf")
+
+    assert [name for _, name in db.list_pdf_jobs_for_project(1)] == [
+        "smith-2019.pdf"
+    ]
+    assert [name for _, name in db.list_pdf_jobs_for_project(2)] == [
+        "scan 7.pdf"
+    ]
+
+
+def test_re_uploading_to_one_project_shows_the_newer_filename(db: D3TextDB):
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1, "draft.pdf")
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1, "final.pdf")
+
+    assert [name for _, name in db.list_pdf_jobs_for_project(1)] == [
+        "final.pdf"
+    ]
+
+
+def test_the_job_filename_is_added_to_a_database_that_predates_it(
+    tmp_path: Path,
+):
+    """Opening an older database adds the subscription's filename column.
+
+    ``create_all`` creates missing tables, never missing columns, so without
+    the migration an upload would fail on a database carrying data. Dropping
+    the column reproduces that database.
+    """
+    path = tmp_path / "legacy.db"
+    db = _make_db(D3TextDB(path=path))
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE pdf_job_project DROP COLUMN filename")
+    db.engine.dispose()
+
+    reopened = D3TextDB(path=path)
+    reopened.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1, "named.pdf")
+
+    assert [name for _, name in reopened.list_pdf_jobs_for_project(1)] == [
+        None,
+        "named.pdf",
     ]
 
 
@@ -460,7 +513,9 @@ def test_archiving_a_project_drops_its_subscription_only(db: D3TextDB):
     db.archive_project(1)
 
     assert db.list_pdf_jobs_for_project(1) == []
-    assert [j.job_id for j in db.list_pdf_jobs_for_project(2)] == [job.job_id]
+    assert [j.job_id for j, _ in db.list_pdf_jobs_for_project(2)] == [
+        job.job_id
+    ]
 
 
 _QUEUE_INDEX = "ix_pdf_ingest_job_status_created_at"

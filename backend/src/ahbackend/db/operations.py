@@ -374,9 +374,12 @@ def mark_annotation_incomplete(
 
 
 def enqueue_pdf_job(
-    pdf_sha256: str, source_path: str, project_id: int
+    pdf_sha256: str,
+    source_path: str,
+    project_id: int,
+    filename: str | None = None,
 ) -> tuple[PdfIngestJob, bool]:
-    return annodb.enqueue_pdf_job(pdf_sha256, source_path, project_id)
+    return annodb.enqueue_pdf_job(pdf_sha256, source_path, project_id, filename)
 
 
 def lease_next_pdf_job() -> PdfIngestJob | None:

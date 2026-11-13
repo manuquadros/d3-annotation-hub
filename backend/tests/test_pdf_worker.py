@@ -121,7 +121,7 @@ def _run(monkeypatch, ocr, outcome) -> bool:
 
 
 def _job(project_id: int):
-    return queries.list_pdf_jobs_for_project(project_id)[0]
+    return queries.list_pdf_jobs_for_project(project_id)[0][0]
 
 
 def _start_up() -> tuple[int, int]:
@@ -390,7 +390,9 @@ class TestARestartMidParse:
             leased.append((job.job_id, job.attempts))
             # and here the document kills the worker again
 
-        poison, following = queries.list_pdf_jobs_for_project(project_id)
+        (poison, _), (following, _) = queries.list_pdf_jobs_for_project(
+            project_id
+        )
         assert leased == [
             (poison.job_id, 1),
             (poison.job_id, 2),
@@ -448,6 +450,6 @@ def test_another_writer_commits_while_a_parse_is_in_flight(
         names = set(conn.execute(text("select name from project")).scalars())
     assert names == {"Locking", "a concurrent save"}
     assert (
-        file_db.list_pdf_jobs_for_project(project_id)[0].status
+        file_db.list_pdf_jobs_for_project(project_id)[0][0].status
         is PdfIngestStatus.done
     )

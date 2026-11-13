@@ -362,12 +362,20 @@ class PdfIngestJob(SQLModel, table=True):
 
 
 class PdfJobProject(SQLModel, table=True):
-    """Association: which projects requested a given PDF ingest job."""
+    """Association: which projects requested a given PDF ingest job.
+
+    ``filename`` is what the uploading manager called the file, which the job
+    itself cannot hold: the job is keyed on the bytes and shared by every
+    project that asked for them, so two projects uploading one PDF under two
+    names each keep their own here. Client-supplied text, stored only to be
+    shown back — the staged copy is named after the hash, never after this.
+    """
 
     __tablename__ = "pdf_job_project"
 
     job_id: int = Field(foreign_key="pdf_ingest_job.job_id", primary_key=True)
     project_id: int = Field(foreign_key="project.project_id", primary_key=True)
+    filename: str | None = None
 
 
 class Pointer(SQLModel, table=True):

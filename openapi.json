@@ -955,6 +955,17 @@
             ],
             "title": "Error"
           },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
           "job_id": {
             "title": "Job Id",
             "type": "integer"
@@ -978,7 +989,8 @@
           "job_id",
           "status",
           "error",
-          "reference_id"
+          "reference_id",
+          "filename"
         ],
         "title": "PdfJobOut",
         "type": "object"

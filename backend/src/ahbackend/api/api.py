@@ -1697,6 +1697,10 @@ MAX_PDF_BYTES = 64 * 1024 * 1024
 MAX_PDF_BATCH_BYTES = 512 * 1024 * 1024
 _PDF_CHUNK = 1024 * 1024
 _PDF_MAGIC = b"%PDF-"
+# A multipart filename is whatever the client wrote in the header, so it is
+# capped before it is stored. 255 is what a filesystem would have allowed the
+# uploader anyway, so a name a manager can recognise always survives whole.
+_MAX_FILENAME_CHARS = 255
 
 
 class RejectedPdf(BaseModel):
@@ -1713,12 +1717,25 @@ class UploadPdfsResponse(BaseModel):
 
 
 class PdfJobOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     job_id: int
     status: PdfIngestStatus
     error: str | None
     reference_id: int | None
+    #: What this project uploaded the PDF under, or ``None`` for a job queued
+    #: before the name was recorded. Shown as text, never joined onto a path.
+    filename: str | None
+
+
+def _upload_filename(file: StreamedUpload) -> str | None:
+    """The name to show this upload under, or ``None`` if it carries none.
+
+    Truncated rather than refused: the name is decoration on a progress row,
+    so an absurd one is not worth failing an otherwise valid PDF over, and an
+    unbounded client string does not belong in a stored column. Annotated
+    with Starlette's ``UploadFile`` for the reason :func:`_stage_pdf` is.
+    """
+    name = (file.filename or "").strip()
+    return name[:_MAX_FILENAME_CHARS] or None
 
 
 def _batch_too_large_reason() -> str:
@@ -1829,7 +1846,9 @@ async def upload_project_pdfs(
             continue
         path, sha256, written = staged
         budget -= written
-        job, created = enqueue_pdf_job(sha256, str(path), project_id)
+        job, created = enqueue_pdf_job(
+            sha256, str(path), project_id, _upload_filename(file)
+        )
         if created:
             queued += 1
         elif job.status is PdfIngestStatus.failed:
@@ -1861,8 +1880,14 @@ def get_project_pdf_jobs(
     if get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
     return [
-        PdfJobOut.model_validate(job)
-        for job in list_pdf_jobs_for_project(project_id)
+        PdfJobOut(
+            job_id=persisted_id(job.job_id),
+            status=job.status,
+            error=job.error,
+            reference_id=job.reference_id,
+            filename=filename,
+        )
+        for job, filename in list_pdf_jobs_for_project(project_id)
     ]
 
 

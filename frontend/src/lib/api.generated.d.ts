@@ -1432,6 +1432,8 @@ export interface components {
         PdfJobOut: {
             /** Error */
             error: string | null;
+            /** Filename */
+            filename: string | null;
             /** Job Id */
             job_id: number;
             /** Reference Id */

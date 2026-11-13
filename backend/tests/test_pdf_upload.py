@@ -109,7 +109,9 @@ class TestUpload:
             "already_parsed": 0,
             "rejected": [],
         }
-        jobs = db.list_pdf_jobs_for_project(setup["project_id"])
+        jobs = [
+            job for job, _ in db.list_pdf_jobs_for_project(setup["project_id"])
+        ]
         assert [job.status for job in jobs] == [PdfIngestStatus.pending] * 2
         for job in jobs:
             assert setup["staging"].joinpath(f"{job.pdf_sha256}.pdf").exists()
@@ -142,7 +144,7 @@ class TestUpload:
             files=[("files", ("a.pdf", content, "application/pdf"))],
         )
         assert r.status_code == 200, r.text
-        job = db.list_pdf_jobs_for_project(other_project)[0]
+        job, _ = db.list_pdf_jobs_for_project(other_project)[0]
         reference_id = db.store_reference(
             Reference(
                 doi="10.1234/parsed",
@@ -169,14 +171,14 @@ class TestUpload:
     def test_failed_pdf_is_requeued_on_re_upload(self, setup, client, db):
         content = _pdf(b"corrupt")
         _upload(client, setup, [("a.pdf", content, "application/pdf")])
-        job = db.list_pdf_jobs_for_project(setup["project_id"])[0]
+        job, _ = db.list_pdf_jobs_for_project(setup["project_id"])[0]
         db.fail_pdf_job(job.job_id, "OCR blew up", job.attempts)
         setup["staging"].joinpath(f"{job.pdf_sha256}.pdf").unlink()
 
         r = _upload(client, setup, [("a.pdf", content, "application/pdf")])
 
         assert r.json()["queued"] == 1
-        requeued = db.list_pdf_jobs_for_project(setup["project_id"])[0]
+        requeued, _ = db.list_pdf_jobs_for_project(setup["project_id"])[0]
         assert requeued.job_id == job.job_id
         assert requeued.status is PdfIngestStatus.pending
         assert requeued.error is None
@@ -316,7 +318,7 @@ class TestUploadAccess:
 class TestPdfJobs:
     def test_manager_reads_this_projects_jobs(self, setup, client, db):
         _upload(client, setup, [("a.pdf", _pdf(b"alpha"), "application/pdf")])
-        job = db.list_pdf_jobs_for_project(setup["project_id"])[0]
+        job, _ = db.list_pdf_jobs_for_project(setup["project_id"])[0]
         db.fail_pdf_job(job.job_id, "OCR blew up", job.attempts)
 
         r = client.get(
@@ -331,8 +333,66 @@ class TestPdfJobs:
                 "status": "failed",
                 "error": "OCR blew up",
                 "reference_id": None,
+                "filename": "a.pdf",
             }
         ]
+
+    def test_each_project_sees_its_own_name_for_a_shared_pdf(
+        self, setup, client, db, make_project
+    ):
+        """One PDF, two projects, two names.
+
+        The job is keyed on the bytes and shared, so the name a manager can
+        trace a failed row back to has to come from their own upload.
+        """
+        other_project = make_project("Other Project", required_annotators=1)
+        manager = db.get_user(_MANAGER_EMAIL)
+        db.add_project_member(other_project, manager.user_id, "manager")
+        content = _pdf(b"shared")
+
+        _upload(client, setup, [("smith-2019.pdf", content, "application/pdf")])
+        client.post(
+            f"/projects/{other_project}/pdfs",
+            headers=setup["manager_auth"],
+            files=[("files", ("scan 7.pdf", content, "application/pdf"))],
+        )
+
+        def names(project_id: int) -> list[str | None]:
+            r = client.get(
+                f"/projects/{project_id}/pdf-jobs",
+                headers=setup["manager_auth"],
+            )
+            assert r.status_code == 200, r.text
+            return [job["filename"] for job in r.json()]
+
+        assert names(setup["project_id"]) == ["smith-2019.pdf"]
+        assert names(other_project) == ["scan 7.pdf"]
+
+    def test_an_absurd_filename_is_truncated_and_an_empty_one_dropped(
+        self, setup, client, db
+    ):
+        """A multipart filename is client text, so it is bounded on the way in.
+
+        Truncated rather than refused: the name only decorates a progress
+        row, and a valid PDF should not be turned away over its label. Posted
+        raw because httpx drops a ``filename=""`` part rather than send it.
+        """
+        r = _upload_without_length(
+            client,
+            setup,
+            [
+                ("x" * 300 + ".pdf", _pdf(b"long"), "application/pdf"),
+                ("", _pdf(b"anonymous"), "application/pdf"),
+            ],
+        )
+        assert r.status_code == 200, r.text
+
+        jobs = client.get(
+            f"/projects/{setup['project_id']}/pdf-jobs",
+            headers=setup["manager_auth"],
+        )
+
+        assert [job["filename"] for job in jobs.json()] == ["x" * 255, None]
 
     def test_unknown_project_is_404(self, db, client, make_user, staging):
         admin_auth = make_user(

@@ -30,11 +30,15 @@ const STEP_STATUS: Record<PdfJob["status"], ImportStep["status"]> = {
  * A document is parsed as a unit with no intermediate reporting, so a leased
  * job is scored half done: the bar moves when the worker picks a document up
  * as well as when it finishes, instead of sitting still for minutes.
+ *
+ * The label is the name this project uploaded the file under, so a failed row
+ * points at the file to re-upload. Jobs queued before names were recorded
+ * still fall back to the id.
  */
 export function toImportSteps(jobs: PdfJob[]): ImportStep[] {
     return jobs.map((job) => ({
         step: String(job.job_id),
-        label: `PDF #${job.job_id}`,
+        label: job.filename ?? `PDF #${job.job_id}`,
         status: STEP_STATUS[job.status],
         counts: { loaded: job.status === "leased" ? 1 : 0, total: 2 },
         isBinary: true,

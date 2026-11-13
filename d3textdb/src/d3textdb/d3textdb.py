@@ -227,6 +227,7 @@ class D3TextDB:
         self._migrate_fk_on_update_cascade()
         self._migrate_reference_body_format()
         self._migrate_pdf_queue_index()
+        self._migrate_pdf_job_filename()
         self._setup_fts()
 
     def __del__(self) -> None:
@@ -352,6 +353,27 @@ class D3TextDB:
         with self.engine.begin() as conn:
             for index in table.indexes:
                 index.create(conn, checkfirst=True)
+
+    def _migrate_pdf_job_filename(self) -> None:
+        """Add ``pdf_job_project.filename`` to databases predating it.
+
+        ``create_all`` creates missing tables, never missing columns, so a
+        column added to an existing model needs its own step. Nullable with no
+        backfill: subscriptions written before the column existed never
+        recorded a name, and there is nowhere left to recover one from.
+        """
+        with self.engine.begin() as conn:
+            columns = conn.exec_driver_sql(
+                "PRAGMA table_info('pdf_job_project')"
+            ).fetchall()
+            # PRAGMA columns: cid, name, type, notnull, dflt_value, pk
+            if any(row[1] == "filename" for row in columns):
+                return
+            column = SQLModel.metadata.tables["pdf_job_project"].c.filename
+            sql_type = column.type.compile(self.engine.dialect)
+            conn.exec_driver_sql(
+                f"ALTER TABLE pdf_job_project ADD COLUMN filename {sql_type}"
+            )
 
     def _entity_fk_needs_cascade(self, table: str) -> bool:
         with self.engine.connect() as conn:
@@ -2990,7 +3012,11 @@ class D3TextDB:
     # ------------------------------------------------------------------
 
     def enqueue_pdf_job(
-        self, pdf_sha256: str, source_path: str, project_id: int
+        self,
+        pdf_sha256: str,
+        source_path: str,
+        project_id: int,
+        filename: str | None = None,
     ) -> tuple[PdfIngestJob, bool]:
         """Queue a PDF for parsing and subscribe ``project_id`` to the result.
 
@@ -3002,6 +3028,10 @@ class D3TextDB:
         :param pdf_sha256: Hash of the *source* bytes, which is the identity
             of the job; OCR output is non-deterministic, so the render cannot
             be hashed.
+        :param filename: What this project's uploader called the file. It
+            overwrites whatever an earlier upload to the same project
+            recorded, so the name shown is the one the manager last sent —
+            the one they would look for to re-upload.
         :return: The job, and whether this call is what created it.
         """
         with Session(self.engine, expire_on_commit=False) as session:
@@ -3025,8 +3055,15 @@ class D3TextDB:
                 raise RuntimeError(f"PDF job for {pdf_sha256} went missing")
             session.execute(
                 insert(PdfJobProject)
-                .values(job_id=job.job_id, project_id=project_id)
-                .on_conflict_do_nothing()
+                .values(
+                    job_id=job.job_id,
+                    project_id=project_id,
+                    filename=filename,
+                )
+                .on_conflict_do_update(
+                    index_elements=["job_id", "project_id"],
+                    set_={"filename": filename},
+                )
             )
             if (
                 job.status is PdfIngestStatus.done
@@ -3235,12 +3272,19 @@ class D3TextDB:
                 ).all()
             )
 
-    def list_pdf_jobs_for_project(self, project_id: int) -> list[PdfIngestJob]:
-        """Return every PDF ingest job the project is subscribed to."""
+    def list_pdf_jobs_for_project(
+        self, project_id: int
+    ) -> list[tuple[PdfIngestJob, str | None]]:
+        """Return every PDF ingest job the project is subscribed to.
+
+        :return: Each job with the filename *this* project uploaded it under,
+            which lives on the subscription because the job is shared.
+        """
         with Session(self.engine) as session:
-            return list(
-                session.scalars(
-                    select(PdfIngestJob)
+            return [
+                (job, filename)
+                for job, filename in session.execute(
+                    select(PdfIngestJob, col(PdfJobProject.filename))
                     .join(
                         PdfJobProject,
                         col(PdfJobProject.job_id) == PdfIngestJob.job_id,
@@ -3251,4 +3295,4 @@ class D3TextDB:
                         col(PdfIngestJob.job_id),
                     )
                 ).all()
-            )
+            ]

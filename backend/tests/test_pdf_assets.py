@@ -49,7 +49,7 @@ def _parse_one_figure(pdf_path, *, ocr=None, encode_image=None):
 
 
 def _stored_body(db, project_id: int) -> str:
-    job = queries.list_pdf_jobs_for_project(project_id)[0]
+    job, _ = queries.list_pdf_jobs_for_project(project_id)[0]
     with Session(db.engine) as session:
         ref = session.get(Reference, job.reference_id)
     assert ref is not None and ref.body is not None
