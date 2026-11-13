@@ -5,8 +5,6 @@ that the wrappers reach the patched database with their arguments in the
 order the signature promises, which a type check cannot see.
 """
 
-from datetime import timedelta
-
 from d3textdb.schema import PdfIngestStatus, Reference
 
 from ahbackend.db import operations, queries
@@ -63,7 +61,7 @@ def test_a_failed_pdf_can_be_requeued_and_a_dead_lease_reclaimed(
 
     assert operations.requeue_pdf_job(job.job_id, 1)
     operations.lease_next_pdf_job()
-    assert operations.reclaim_stale_leases(timedelta(seconds=-1)) == 1
+    assert operations.reclaim_leases(3, "no parse ever finished") == (0, 1)
 
     requeued = queries.list_pdf_jobs_for_project(project_id)[0]
     assert requeued.status is PdfIngestStatus.pending

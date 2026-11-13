@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID
 
 import bcrypt
@@ -3174,27 +3174,46 @@ class D3TextDB:
             session.commit()
             return matched is not None
 
-    def reclaim_stale_leases(self, older_than: timedelta) -> int:
-        """Requeue leases held longer than ``older_than``, whose worker died.
+    def reclaim_leases(self, max_attempts: int, error: str) -> tuple[int, int]:
+        """Settle every outstanding lease, failing the ones out of attempts.
 
-        ``older_than`` must exceed the worst case a parse can legitimately
-        take, or a reclaim hands a still-running document to a second worker.
+        For callers that reclaim at start-up, where an outstanding lease is
+        by construction held by nobody. ``attempts`` survives a hard kill and
+        is never reset, so it is what bounds a document that keeps taking a
+        lease without ever finishing a parse: one at ``max_attempts`` is
+        failed with ``error`` instead of going back, so the queue drains past
+        it and a manager sees it.
 
-        :return: How many leases were reclaimed.
+        The failing UPDATE runs first so that the requeueing one needs no
+        attempt predicate: the rows it would have to exclude have already
+        left ``leased``. Both share a transaction, and SQLite admits one
+        writer at a time, so no other worker sees the state between them and
+        a crash between them commits neither.
+
+        :return: How many leases were failed, and how many were requeued.
         """
-        cutoff = datetime.now(UTC) - older_than
         with Session(self.engine) as session:
-            reclaimed = session.scalars(
+            spent = session.scalars(
                 update(PdfIngestJob)
                 .where(
                     col(PdfIngestJob.status) == PdfIngestStatus.leased,
-                    col(PdfIngestJob.leased_at) < cutoff,
+                    col(PdfIngestJob.attempts) >= max_attempts,
                 )
-                .values(status=PdfIngestStatus.pending, leased_at=None)
+                .values(
+                    status=PdfIngestStatus.failed, error=error, leased_at=None
+                )
+                .returning(col(PdfIngestJob.job_id))
+            ).all()
+            requeued = session.scalars(
+                update(PdfIngestJob)
+                .where(col(PdfIngestJob.status) == PdfIngestStatus.leased)
+                .values(
+                    status=PdfIngestStatus.pending, leased_at=None, error=None
+                )
                 .returning(col(PdfIngestJob.job_id))
             ).all()
             session.commit()
-            return len(reclaimed)
+            return len(spent), len(requeued)
 
     def pdf_job_project_ids(self, pdf_sha256: str) -> list[int]:
         """Return the projects subscribed to the job for this PDF.

@@ -112,6 +112,13 @@ def _job(project_id: int):
     return queries.list_pdf_jobs_for_project(project_id)[0]
 
 
+def _start_up() -> tuple[int, int]:
+    """The reclaim ``main`` runs before it enters the loop."""
+    return operations.reclaim_leases(
+        pdf_worker._MAX_LEASE_ATTEMPTS, pdf_worker._RECLAIM_ERROR
+    )
+
+
 def _stored(db, project_id: int) -> Reference:
     job = _job(project_id)
     assert job.reference_id is not None
@@ -285,6 +292,56 @@ def test_a_lease_lost_mid_parse_keeps_the_article_out_of_the_queue(
     assert job.reference_id is None
     assert db.list_project_references(queued) == []
     assert "reclaimed mid-parse" in caplog.text
+
+
+class TestARestartMidParse:
+    """A worker killed mid-parse runs no Python: the lease outlives it.
+
+    Nothing in the process can settle the job, so what the next start-up
+    finds is the whole of the recovery. ``_start_up`` is that start-up's
+    reclaim, which is all of ``main`` that runs before the loop.
+    """
+
+    def test_the_document_goes_straight_back_in_the_queue(self, queued):
+        """Not one poll interval later, and not two hours later."""
+        assert operations.lease_next_pdf_job() is not None
+
+        assert _start_up() == (0, 1)
+
+        assert _job(queued).status is PdfIngestStatus.pending
+
+    def test_a_document_that_keeps_killing_the_worker_stops_at_the_cap(
+        self, db, make_project
+    ):
+        """The invariant no other test can see, because none models a kill.
+
+        Without the cap the poison document is re-leased on every start-up
+        with its count climbing, and the document behind it is never reached
+        — a crash loop re-burning the card with the queue frozen behind it.
+        """
+        project_id = make_project()
+        operations.enqueue_pdf_job(_SHA, "/staged/poison.pdf", project_id)
+        operations.enqueue_pdf_job("sha-next", "/staged/next.pdf", project_id)
+
+        leased = []
+        for _ in range(5):
+            _start_up()
+            job = operations.lease_next_pdf_job()
+            assert job is not None
+            leased.append((job.job_id, job.attempts))
+            # and here the document kills the worker again
+
+        poison, following = queries.list_pdf_jobs_for_project(project_id)
+        assert leased == [
+            (poison.job_id, 1),
+            (poison.job_id, 2),
+            (poison.job_id, 3),
+            (following.job_id, 1),
+            (following.job_id, 2),
+        ]
+        assert poison.status is PdfIngestStatus.failed
+        assert poison.error == pdf_worker._RECLAIM_ERROR
+        assert following.status is PdfIngestStatus.leased
 
 
 class TestSplitDocument:

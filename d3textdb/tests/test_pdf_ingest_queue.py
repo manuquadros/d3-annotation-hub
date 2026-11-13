@@ -4,7 +4,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,12 @@ from d3textdb.schema import (
 # to outlast the thread reaching the call, and stay well under the
 # engine's busy_timeout so the wait ends in a claim, not a timeout.
 _LOCK_HOLD_SECONDS = 0.25
+
+# Leases a job may take before a reclaim fails it. The worker owns the value
+# it deploys with; these only need one small enough to reach.
+_CAP = 3
+
+_SPENT = "no parse ever finished"
 
 
 def _make_db(db: D3TextDB, projects: int = 2) -> D3TextDB:
@@ -100,15 +106,18 @@ def _reload(db: D3TextDB, job_id: int) -> PdfIngestJob:
         return job
 
 
-def _age_lease(db: D3TextDB, job_id: int, age: timedelta) -> None:
-    """Backdate a lease, standing in for a worker that has been wedged."""
-    with Session(db.engine) as session:
-        session.execute(
-            update(PdfIngestJob)
-            .where(col(PdfIngestJob.job_id) == job_id)
-            .values(leased_at=datetime.now(UTC) - age)
-        )
-        session.commit()
+def _lease_to_the_cap(db: D3TextDB, job_id: int) -> None:
+    """Leave ``job_id`` leased with ``_CAP`` attempts against it.
+
+    The counter is only ever moved by a lease, so the only way to a job out
+    of attempts is to take it that many times.
+    """
+    for _ in range(_CAP - 1):
+        leased = db.lease_next_pdf_job()
+        assert leased is not None and leased.job_id == job_id
+        db.requeue_pdf_job(job_id, leased.attempts)
+    leased = db.lease_next_pdf_job()
+    assert leased is not None and leased.attempts == _CAP
 
 
 def _concurrently[T](call: Callable[[], T], threads: int) -> list[T]:
@@ -286,8 +295,7 @@ def test_a_reclaimed_worker_cannot_queue_a_second_article(db: D3TextDB):
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2)
     slow = db.lease_next_pdf_job()
-    _age_lease(db, job.job_id, timedelta(hours=3))
-    db.reclaim_stale_leases(timedelta(hours=2))
+    db.reclaim_leases(_CAP, _SPENT)
     reclaiming = db.lease_next_pdf_job()
     assert slow is not None and reclaiming is not None
     first = _store_reference(db, "the slow worker's parse")
@@ -318,8 +326,7 @@ def test_a_reclaimed_worker_cannot_settle_the_job_it_lost(db: D3TextDB):
     """Its failure is not the running worker's, nor is its retry."""
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     slow = db.lease_next_pdf_job()
-    _age_lease(db, job.job_id, timedelta(hours=3))
-    db.reclaim_stale_leases(timedelta(hours=2))
+    db.reclaim_leases(_CAP, _SPENT)
     db.lease_next_pdf_job()
     assert slow is not None
 
@@ -364,23 +371,48 @@ def test_requeue_returns_the_job_to_the_queue_keeping_its_attempts(
     assert released.attempts == 2
 
 
-def test_a_stale_lease_is_reclaimed_exactly_once(db: D3TextDB):
+def test_an_outstanding_lease_is_reclaimed_exactly_once(db: D3TextDB):
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     db.lease_next_pdf_job()
-    _age_lease(db, job.job_id, timedelta(hours=3))
 
-    assert db.reclaim_stale_leases(timedelta(hours=2)) == 1
+    assert db.reclaim_leases(_CAP, _SPENT) == (0, 1)
     assert _reload(db, job.job_id).status is PdfIngestStatus.pending
-    assert db.reclaim_stale_leases(timedelta(hours=2)) == 0
+    assert db.reclaim_leases(_CAP, _SPENT) == (0, 0)
 
 
-def test_a_lease_within_the_timeout_is_left_running(db: D3TextDB):
+def test_a_lease_out_of_attempts_is_failed_rather_than_requeued(
+    db: D3TextDB,
+):
+    """Otherwise nothing ever stops it: the lease does not read the counter.
+
+    A document that kills the worker runs no Python, so neither the parse
+    error handler nor anything else in the process can cap it.
+    """
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
-    db.lease_next_pdf_job()
-    _age_lease(db, job.job_id, timedelta(minutes=30))
+    _lease_to_the_cap(db, job.job_id)
 
-    assert db.reclaim_stale_leases(timedelta(hours=2)) == 0
-    assert _reload(db, job.job_id).status is PdfIngestStatus.leased
+    assert db.reclaim_leases(_CAP, _SPENT) == (1, 0)
+
+    spent = _reload(db, job.job_id)
+    assert spent.status is PdfIngestStatus.failed
+    assert spent.error == _SPENT
+    assert spent.leased_at is None
+    assert db.lease_next_pdf_job() is None
+
+
+def test_a_spent_lease_does_not_hold_up_the_rest_of_the_queue(db: D3TextDB):
+    """The point of the cap: the poison document stops, the queue drains."""
+    poison, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    healthy, _ = db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
+    _lease_to_the_cap(db, poison.job_id)
+    db.lease_next_pdf_job()
+
+    assert db.reclaim_leases(_CAP, _SPENT) == (1, 1)
+
+    assert _reload(db, poison.job_id).status is PdfIngestStatus.failed
+    leased = db.lease_next_pdf_job()
+    assert leased is not None
+    assert leased.job_id == healthy.job_id
 
 
 def test_reclaim_leaves_finished_and_pending_jobs_alone(db: D3TextDB):
@@ -389,21 +421,22 @@ def test_reclaim_leaves_finished_and_pending_jobs_alone(db: D3TextDB):
     db.lease_next_pdf_job()
     db.complete_pdf_job(done.job_id, _store_reference(db), 1)
 
-    assert db.reclaim_stale_leases(timedelta(seconds=0)) == 0
+    assert db.reclaim_leases(_CAP, _SPENT) == (0, 0)
     assert _reload(db, done.job_id).status is PdfIngestStatus.done
     assert _reload(db, pending.job_id).status is PdfIngestStatus.pending
 
 
-def test_two_reclaims_racing_requeue_a_stale_lease_once(file_db: D3TextDB):
-    job, _ = file_db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+def test_two_reclaims_racing_requeue_an_outstanding_lease_once(
+    file_db: D3TextDB,
+):
+    file_db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     file_db.lease_next_pdf_job()
-    _age_lease(file_db, job.job_id, timedelta(hours=3))
 
     counts = _concurrently(
-        lambda: file_db.reclaim_stale_leases(timedelta(hours=2)), threads=2
+        lambda: file_db.reclaim_leases(_CAP, _SPENT), threads=2
     )
 
-    assert sorted(counts) == [0, 1]
+    assert sorted(counts) == [(0, 0), (0, 1)]
 
 
 def test_listing_a_project_returns_its_jobs_oldest_first(db: D3TextDB):
@@ -433,11 +466,13 @@ def test_archiving_a_project_drops_its_subscription_only(db: D3TextDB):
 _QUEUE_INDEX = "ix_pdf_ingest_job_status_created_at"
 
 
-def _plan_of(db: D3TextDB, run: Callable[[], object]) -> str:
-    """Return the query plan of the UPDATE ``run`` executes on the queue.
+def _plans_of(db: D3TextDB, run: Callable[[], object]) -> list[str]:
+    """Return a query plan per UPDATE ``run`` executes on the queue.
 
-    The statement is captured off the engine rather than re-typed, so the
-    assertion cannot drift from the query the method actually runs.
+    One per statement, in the order they ran: a method issuing two would
+    otherwise have only its last one asserted. The statements are captured
+    off the engine rather than re-typed, so an assertion cannot drift from
+    the query the method actually runs.
     """
     captured: list[tuple[str, object]] = []
 
@@ -453,14 +488,16 @@ def _plan_of(db: D3TextDB, run: Callable[[], object]) -> str:
         event.remove(db.engine, "before_cursor_execute", _cap)
 
     assert captured, "no UPDATE on pdf_ingest_job was executed"
-    statement, params = captured[-1]
     with db.engine.connect() as conn:
-        return " | ".join(
-            str(row[-1])
-            for row in conn.exec_driver_sql(
-                "EXPLAIN QUERY PLAN " + statement, params
-            ).fetchall()
-        )
+        return [
+            " | ".join(
+                str(row[-1])
+                for row in conn.exec_driver_sql(
+                    "EXPLAIN QUERY PLAN " + statement, params
+                ).fetchall()
+            )
+            for statement, params in captured
+        ]
 
 
 def test_leasing_seeks_the_queue_index(db: D3TextDB):
@@ -468,21 +505,33 @@ def test_leasing_seeks_the_queue_index(db: D3TextDB):
     needs no sort, instead of scanning every job ever ingested."""
     db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
 
-    plan = _plan_of(db, db.lease_next_pdf_job)
+    [plan] = _plans_of(db, db.lease_next_pdf_job)
 
     assert f"SEARCH pdf_ingest_job USING COVERING INDEX {_QUEUE_INDEX}" in plan
     assert "TEMP B-TREE FOR ORDER BY" not in plan, plan
 
 
-def test_the_reclaim_sweep_seeks_the_queue_index(db: D3TextDB):
-    """The sweep seeks the leased partition through the index's status prefix
-    rather than scanning the archive; leased_at is filtered within it."""
-    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+def test_both_halves_of_the_reclaim_sweep_seek_the_queue_index(db: D3TextDB):
+    """Each statement seeks the leased partition through the index's status
+    prefix rather than scanning the archive.
+
+    Both are asserted because they are not the same query: the failing half
+    also filters on ``attempts``, which the index does not cover, so only it
+    could fall back to a scan. The queue is seeded over the cap so that half
+    matches a row and runs at all.
+    """
+    poison, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.enqueue_pdf_job("sha-b", "/staged/b.pdf", 1)
+    _lease_to_the_cap(db, poison.job_id)
     db.lease_next_pdf_job()
 
-    plan = _plan_of(db, lambda: db.reclaim_stale_leases(timedelta(hours=2)))
+    plans = _plans_of(db, lambda: db.reclaim_leases(_CAP, _SPENT))
 
-    assert f"SEARCH pdf_ingest_job USING INDEX {_QUEUE_INDEX}" in plan
+    assert len(plans) == 2, plans
+    for plan in plans:
+        assert "SEARCH pdf_ingest_job USING" in plan, plan
+        assert _QUEUE_INDEX in plan, plan
+        assert "SCAN pdf_ingest_job" not in plan, plan
 
 
 def test_the_queue_index_is_added_to_a_database_that_predates_it(
@@ -503,5 +552,5 @@ def test_the_queue_index_is_added_to_a_database_that_predates_it(
 
     reopened = D3TextDB(path=path)
 
-    plan = _plan_of(reopened, reopened.lease_next_pdf_job)
+    [plan] = _plans_of(reopened, reopened.lease_next_pdf_job)
     assert f"SEARCH pdf_ingest_job USING COVERING INDEX {_QUEUE_INDEX}" in plan

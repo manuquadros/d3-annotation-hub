@@ -9,7 +9,6 @@ import contextlib
 import logging
 import shutil
 import time
-from datetime import timedelta
 from pathlib import Path
 
 from d3textdb.schema import BodyFormat, Reference
@@ -29,7 +28,7 @@ from ahbackend.db.operations import (
     complete_pdf_job,
     fail_pdf_job,
     lease_next_pdf_job,
-    reclaim_stale_leases,
+    reclaim_leases,
     requeue_pdf_job,
     store_reference,
 )
@@ -46,9 +45,22 @@ _IDLE_SECONDS = 5.0
 # that re-burns the GPU forever.
 _MAX_RESPONSE_ATTEMPTS = 2
 
-# Must exceed the worst case a parse can legitimately take, or the reclaim
-# hands a document another worker is still parsing to this one.
-_STALE_LEASE = timedelta(hours=2)
+# How many leases a document may take before the start-up reclaim gives up on
+# it. Nothing else can: the in-process caps below only fire when the parser
+# raises inside a living process, and a document that kills the worker outright
+# runs no Python at all. Three leaves room for two ordinary restarts — an
+# update, an unlucky OOM — before a document is called poison.
+_MAX_LEASE_ATTEMPTS = 3
+
+# What a manager reads on the import page for a document the reclaim gave up
+# on. It says what the counter knows and no more: the worker took the document
+# again and again and never came back with a parse. Why it never came back —
+# the document, the machine, the OCR server — is not recorded anywhere this
+# can read.
+_RECLAIM_ERROR = (
+    "This PDF was handed to the worker repeatedly and no parse of it ever "
+    "finished. Upload it again to retry it."
+)
 
 # Root-relative on purpose: the hostname would otherwise be frozen into body
 # HTML that outlives every deployment it was parsed on. The prefix is the
@@ -257,12 +269,21 @@ def main() -> None:
             "The PDF ingest worker has no OCR server: set vllm_url in the "
             "[pdf_import] table of config.toml."
         )
-    # Leases still held at start-up belonged to a worker that died holding
-    # them; nothing else will ever release them.
-    reclaimed = reclaim_stale_leases(_STALE_LEASE)
-    if reclaimed:
+    # One GPU means one worker, so a lease outstanding while this one is
+    # starting is held by nobody: the process that took it is gone and
+    # nothing else will ever release it. Reclaiming before the loop starts
+    # returns a document a restart interrupted without waiting a poll.
+    failed, requeued = reclaim_leases(_MAX_LEASE_ATTEMPTS, _RECLAIM_ERROR)
+    if requeued:
         _log.info(
-            "Requeued %d PDF job(s) left leased by a dead worker", reclaimed
+            "Requeued %d PDF job(s) left leased by a dead worker", requeued
+        )
+    if failed:
+        _log.warning(
+            "Failed %d PDF job(s) that took %d leases without a parse ever "
+            "finishing",
+            failed,
+            _MAX_LEASE_ATTEMPTS,
         )
     ocr = load_ocr_model(base_url=VLLM_URL)
     try:

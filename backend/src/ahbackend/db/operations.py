@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID
 
 from d3textdb import ParsedOntology, ParsedProperty, ParsedTriple
@@ -395,5 +395,5 @@ def requeue_pdf_job(job_id: int, attempt: int) -> bool:
     return annodb.requeue_pdf_job(job_id, attempt)
 
 
-def reclaim_stale_leases(older_than: timedelta) -> int:
-    return annodb.reclaim_stale_leases(older_than)
+def reclaim_leases(max_attempts: int, error: str) -> tuple[int, int]:
+    return annodb.reclaim_leases(max_attempts, error)

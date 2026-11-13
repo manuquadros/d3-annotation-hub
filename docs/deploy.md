@@ -580,15 +580,16 @@ The SvelteKit node process must be fully restarted. The autosave logic retries
 on 502/503 errors, so a save that coincides with this window will retry and
 succeed once the process is back up.
 
-**PDF worker — restart only when the queue is idle.** The worker holds a claim
-on the document it is parsing, and that claim is only released by finishing it.
-Killing the worker mid-parse leaves that document claimed, and a claim is
-reconsidered only by a worker starting up more than `_STALE_LEASE` (two hours,
-in `backend/src/ahbackend/pdf_worker.py`) after it was taken — so the restart
-that strands a document does not rescue it, and the manager sees it stuck
-part-way. Check the project's Import PDFs page for a document still parsing
-before restarting, or accept that one document will need the worker restarted
-again later.
+**PDF worker — restart whenever you need to.** A worker returns every document
+still claimed when it starts to the queue, so a document whose parse was
+interrupted is taken up again at once rather than sitting claimed. Restarting
+mid-parse costs that document the work done so far and nothing else; there is
+no need to wait for the queue to go idle.
+
+A document claimed again and again without any parse ever finishing is marked
+failed rather than retried forever, so a file that kills the worker cannot hold
+the queue behind it. It appears as failed with that reason on the project's
+Import PDFs page, and uploading it again retries it.
 
 The staged PDFs and figure crops live outside the checkout (step 7), so `git
 pull`, a rebuild and a reinstall all leave them alone.
@@ -608,8 +609,7 @@ sudo -u annotationhub VITE_API_URL=http://127.0.0.1:8000 pnpm build
 sudo systemctl reload ah-backend
 sudo systemctl restart ah-frontend
 
-# Worker: only if backend code or dependencies changed, and only while no
-# document is being parsed.
+# Worker: only if backend code or dependencies changed.
 sudo systemctl restart ah-pdf-worker
 ```
 
