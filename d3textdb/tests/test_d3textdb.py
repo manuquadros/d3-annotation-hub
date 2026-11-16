@@ -1826,3 +1826,35 @@ def test_body_format_is_added_to_a_database_that_predates_it(tmp_path) -> None:
     stored = reopened.get_article_by_pubmed_id(4242)
     assert stored is not None
     assert stored.body_format is BodyFormat.jats
+
+
+# Every test database is built fresh, so the creation path supplies whatever a
+# missing migration step would have added and the suite stays green while a
+# live deployment silently keeps the old shape. Hence this tripwire on the list
+# of steps itself: a new one fails here until an author updates the set.
+# ponytail: proves an author looked, not that the upgrade test they wrote is
+# any good. Upgrade path: the whole-sequence upgrade test, which would make a
+# new step's absence visible by construction.
+_MIGRATION_STEPS_WITH_UPGRADE_TESTS = frozenset(
+    {
+        "_migrate_fk_on_update_cascade",
+        "_migrate_reference_body_format",
+        "_migrate_pdf_queue_index",
+        "_migrate_pdf_job_filename",
+    }
+)
+
+
+def test_every_migration_step_has_an_upgrade_test() -> None:
+    """Each ``_migrate_*`` step is accounted for by an upgrade test."""
+    steps = {name for name in dir(D3TextDB) if name.startswith("_migrate_")}
+
+    assert steps == _MIGRATION_STEPS_WITH_UPGRADE_TESTS, (
+        f"added: {sorted(steps - _MIGRATION_STEPS_WITH_UPGRADE_TESTS)}, "
+        f"removed: {sorted(_MIGRATION_STEPS_WITH_UPGRADE_TESTS - steps)}. "
+        "A migration step needs a test that opens a database built at the "
+        "older shape, not a fresh one: see "
+        "test_body_format_is_added_to_a_database_that_predates_it here, or "
+        "test_the_queue_index_is_added_to_a_database_that_predates_it in "
+        "test_pdf_ingest_queue.py. Write it, then update this set."
+    )
