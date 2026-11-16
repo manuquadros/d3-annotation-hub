@@ -22,6 +22,7 @@ from manuscribe import (
 )
 from manuscribe.pipeline import OcrModel
 from manuscribe.pipeline.assemble import _abstract_section, _document_shell
+from manuscribe.pipeline.model import _resolve_ocr_concurrency
 from sqlalchemy import text
 from sqlmodel import Session
 
@@ -447,6 +448,24 @@ class TestSplitDocument:
 
         with pytest.raises(ValueError, match="abstract"):
             pdf_worker.split_document(html)
+
+
+def test_the_ocr_concurrency_variable_the_worker_cites_is_still_read(
+    monkeypatch,
+) -> None:
+    """The other coupling: a name manuscribe owns, spelled outside manuscribe.
+
+    ``run_forever``'s docstring cites this variable instead of the parser's
+    default, and the deployment's systemd unit pins the fan-out with it. A
+    rename upstream would leave both saying nothing, and the unit would stop
+    capping how many page images the worker holds at once.
+    """
+    monkeypatch.setenv("MANUSCRIBE_OCR_CONCURRENCY", "3")
+
+    assert _resolve_ocr_concurrency() == 3, (
+        "manuscribe no longer reads MANUSCRIBE_OCR_CONCURRENCY; the name is "
+        "cited in run_forever's docstring and set in docs/deploy.md"
+    )
 
 
 def test_another_writer_commits_while_a_parse_is_in_flight(

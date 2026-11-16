@@ -282,9 +282,10 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
 def run_forever(ocr: OcrModel, asset_dir: Path) -> None:
     """Drain the queue, one document at a time.
 
-    One at a time deliberately: manuscribe already fans sixteen concurrent
-    page requests per document at the single card, so a second document in
-    flight would only multiply the load on it.
+    One at a time deliberately: manuscribe already fans a document's pages
+    across concurrent requests to the single card, as many at once as
+    ``MANUSCRIBE_OCR_CONCURRENCY`` allows, so a second document in flight
+    would only multiply the load on it.
     """
     while True:
         if not run_once(ocr, asset_dir):
