@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Removing a PDF-imported article from the last project that has it now also deletes the uploaded file and the figures taken out of it, which cannot be undone. While any other project still has the article, nothing is deleted.
 - A PDF batch that declares more than the 512 MB an upload may carry is now turned away as it arrives, with that reason shown, instead of being written to the server's disk first and then partly accepted.
 - Reopening an article imported from a PDF no longer re-downloads its figures: the browser keeps them for a week, and when it does check back the server confirms them without resending the images. An article with 12 figures re-transferred 2.1 MB on every visit before, and none of it now.
 - Tables and figure captions in an article now stand apart from the surrounding text: tables get ruled cells, a shaded header row and a bold caption above them, figure captions and table footnotes read smaller and greyer than body prose. Applies to articles from PubMed and from an imported PDF alike.

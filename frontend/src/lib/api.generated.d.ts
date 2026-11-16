@@ -1008,7 +1008,11 @@ export interface paths {
         post?: never;
         /**
          * Remove Reference
-         * @description Remove a reference from a project.
+         * @description Remove a reference from a project, with its PDF if it held the last.
+         *
+         *     An article imported from a PDF keeps the uploaded file and a directory of
+         *     figure crops. Both are deleted once no project holds the article any
+         *     more, since nothing can ever reach them again.
          */
         delete: operations["remove_reference"];
         options?: never;

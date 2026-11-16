@@ -609,3 +609,74 @@ def test_the_queue_index_is_added_to_a_database_that_predates_it(
 
     [plan] = _plans_of(reopened, reopened.lease_next_pdf_job)
     assert f"SEARCH pdf_ingest_job USING COVERING INDEX {_QUEUE_INDEX}" in plan
+
+
+def _parsed(db: D3TextDB, *projects: int) -> tuple[int, int]:
+    """Queue one PDF for ``projects``, parse it, and return job and article."""
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", projects[0])
+    job_id = job.job_id
+    assert job_id is not None
+    for project_id in projects[1:]:
+        db.enqueue_pdf_job("sha-a", "/staged/a.pdf", project_id)
+    leased = db.lease_next_pdf_job()
+    assert leased is not None
+    reference_id = _store_reference(db)
+    assert db.complete_pdf_job(job_id, reference_id, leased.attempts)
+    return job_id, reference_id
+
+
+class TestGivingUpADocument:
+    """Which unlink leaves a PDF's files with nobody to read them."""
+
+    def test_the_last_project_to_hold_the_article_gives_up_the_pdf(
+        self, db: D3TextDB
+    ):
+        job_id, reference_id = _parsed(db, 1)
+
+        assert db.remove_reference_from_project(1, reference_id) == "sha-a"
+
+        with Session(db.engine) as session:
+            assert session.get(PdfIngestJob, job_id) is None
+
+    def test_a_project_that_is_not_the_last_keeps_the_pdf(self, db: D3TextDB):
+        """The other project still reads the article and its figures."""
+        job_id, reference_id = _parsed(db, 1, 2)
+
+        assert db.remove_reference_from_project(1, reference_id) is None
+
+        assert _subscribers(db, job_id) == {2}
+        assert _linked_projects(db, reference_id) == {2}
+        with Session(db.engine) as session:
+            assert session.get(PdfIngestJob, job_id) is not None
+
+    def test_the_subscription_goes_with_the_article(self, db: D3TextDB):
+        """Left behind it would keep serving figures to a project that no
+        longer has the article they belong to."""
+        job_id, reference_id = _parsed(db, 1, 2)
+
+        db.remove_reference_from_project(1, reference_id)
+
+        assert 1 not in _subscribers(db, job_id)
+
+    def test_a_project_that_added_the_article_by_doi_keeps_the_pdf(
+        self, db: D3TextDB
+    ):
+        """Such a project never subscribed to the job, but reads a body that
+        cites the crops, so the last subscriber leaving is not enough."""
+        job_id, reference_id = _parsed(db, 1)
+        db.add_reference_to_project(2, reference_id)
+
+        assert db.remove_reference_from_project(1, reference_id) is None
+
+        assert _queued_references(db, 2) == [reference_id]
+        with Session(db.engine) as session:
+            assert session.get(PdfIngestJob, job_id) is not None
+
+    def test_a_reference_no_pdf_produced_is_only_unlinked(self, db: D3TextDB):
+        """Every article fetched from PubMed: no job, no files, no change."""
+        reference_id = _store_reference(db)
+        db.add_reference_to_project(1, reference_id)
+
+        assert db.remove_reference_from_project(1, reference_id) is None
+
+        assert _queued_references(db, 1) == []

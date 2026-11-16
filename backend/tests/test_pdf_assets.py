@@ -7,6 +7,8 @@ namespace, as in ``test_pdf_worker.py``. Shared ``db``/``client``/``login``/
 ``make_user``/``make_project`` fixtures live in ``conftest.py``.
 """
 
+import shutil
+
 import pytest
 from d3textdb.schema import Reference
 from manuscribe import ParsedDocument
@@ -199,3 +201,127 @@ class TestServingACrop:
         r = client.get(f"/pdf-assets/{_SHA}/notes.png", headers=member_auth)
 
         assert r.status_code == 404
+
+
+_MANAGER = ("manager@assets.example", "manager-secret")
+
+
+def _parse_into(db, *project_ids: int) -> int:
+    """Queue one PDF for each project, parse it, and return the article."""
+    for project_id in project_ids:
+        job, _ = operations.enqueue_pdf_job(_SHA, "/staged/a.pdf", project_id)
+    leased = operations.lease_next_pdf_job()
+    reference_id = operations.store_reference(
+        Reference(
+            authors="Doe, J.",
+            title="A parsed article",
+            journal="",
+            volume="",
+            pages="",
+            year=0,
+        )
+    )
+    assert operations.complete_pdf_job(
+        job.job_id, reference_id, leased.attempts
+    )
+    return reference_id
+
+
+@pytest.fixture()
+def imported(db, make_user, make_project, tmp_path, monkeypatch):
+    """A parsed document with its staged PDF and its crops both on disk."""
+    staging = tmp_path / "staging"
+    assets = tmp_path / "assets"
+    (staging).mkdir()
+    (assets / _SHA).mkdir(parents=True)
+    (staging / f"{_SHA}.pdf").write_bytes(b"%PDF-1.7\n")
+    (assets / _SHA / "001.png").write_bytes(_PNG)
+    monkeypatch.setattr(api_module, "PDF_STAGING_DIR", staging)
+    monkeypatch.setattr(api_module, "PDF_ASSET_DIR", assets)
+    return make_user(*_MANAGER, can_manage=True), staging, assets
+
+
+class TestRemovingTheArticle:
+    """Removing an imported article from the last project holding it takes
+    the uploaded PDF and its figure crops with it."""
+
+    def test_the_last_project_to_hold_it_takes_the_files_too(
+        self, db, client, make_project, imported
+    ):
+        manager_auth, staging, assets = imported
+        project_id = make_project()
+        reference_id = _parse_into(db, project_id)
+
+        r = client.delete(
+            f"/projects/{project_id}/references/{reference_id}",
+            headers=manager_auth,
+        )
+
+        assert r.status_code == 204, r.text
+        assert not (staging / f"{_SHA}.pdf").exists()
+        assert not (assets / _SHA).exists()
+
+    def test_a_project_that_is_not_the_last_leaves_the_files_alone(
+        self, db, client, make_project, imported
+    ):
+        """The remaining project still reads the article and its figures."""
+        manager_auth, staging, assets = imported
+        first, second = make_project("One"), make_project("Two")
+        reference_id = _parse_into(db, first, second)
+
+        r = client.delete(
+            f"/projects/{first}/references/{reference_id}",
+            headers=manager_auth,
+        )
+
+        assert r.status_code == 204, r.text
+        assert (staging / f"{_SHA}.pdf").exists()
+        assert (assets / _SHA / "001.png").exists()
+        assert queries.get_project_reference_ids(second) == {reference_id}
+
+    def test_an_article_no_pdf_produced_is_removed_as_before(
+        self, db, client, make_project, imported
+    ):
+        """Every article fetched from PubMed: nothing on disk to take."""
+        manager_auth, staging, assets = imported
+        project_id = make_project()
+        reference_id = operations.store_reference(
+            Reference(
+                pubmed_id=123,
+                authors="Doe, J.",
+                title="A fetched article",
+                journal="J. Tests",
+                volume="1",
+                pages="1-2",
+                year=2026,
+            )
+        )
+        operations.add_reference_to_project(project_id, reference_id)
+
+        r = client.delete(
+            f"/projects/{project_id}/references/{reference_id}",
+            headers=manager_auth,
+        )
+
+        assert r.status_code == 204, r.text
+        assert queries.get_project_reference_ids(project_id) == set()
+        assert (staging / f"{_SHA}.pdf").exists()
+        assert (assets / _SHA).exists()
+
+    def test_files_an_operator_already_swept_do_not_fail_the_removal(
+        self, db, client, make_project, imported
+    ):
+        """Deletion is best-effort: gone is the state it is reaching for."""
+        manager_auth, staging, assets = imported
+        project_id = make_project()
+        reference_id = _parse_into(db, project_id)
+        (staging / f"{_SHA}.pdf").unlink()
+        shutil.rmtree(assets / _SHA)
+
+        r = client.delete(
+            f"/projects/{project_id}/references/{reference_id}",
+            headers=manager_auth,
+        )
+
+        assert r.status_code == 204, r.text
+        assert queries.get_project_reference_ids(project_id) == set()

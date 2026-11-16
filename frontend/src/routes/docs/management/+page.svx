@@ -19,8 +19,19 @@ and added to the project queue.
 ## Removing articles
 
 In the **Documents** list, click the **×** button at the end of any row to remove
-that article from the project. Removing an article does not delete it from the
-system; it only removes it from this project's queue.
+that article from the project. The article is taken out of this project's queue;
+it stays in the system, and any other project that has it keeps it.
+
+If the article came from an uploaded PDF and no other project has it, removing it
+also deletes the uploaded file and the figures taken out of it from the server.
+That cannot be undone, and it does not depend on how this project came by the
+article — one added here by DOI can be an article someone uploaded as a PDF to
+another project. Uploading the same PDF again brings the file back, but not
+necessarily the figures: the article keeps the text it was first read with, and a
+second reading may not find the same figures in the same order.
+
+The **Documents** list does not say which articles came from a PDF, so treat
+every removal as one that may delete files.
 
 ## Importing PDFs
 

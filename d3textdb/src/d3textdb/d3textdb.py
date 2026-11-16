@@ -1761,8 +1761,24 @@ class D3TextDB:
 
     def remove_reference_from_project(
         self, project_id: int, reference_id: int
-    ) -> None:
-        """Remove a reference from a project."""
+    ) -> str | None:
+        """Remove a reference from a project, giving up its PDF if it can.
+
+        An article a PDF produced also carries this project's subscription to
+        the ingest job, which goes with it: the two were written together when
+        the parse finished, and a subscription outliving the queue entry would
+        keep the article's figures readable by a project that no longer has
+        the article.
+
+        The job row is dropped once nothing points at it or at its article,
+        because nothing can then ever reach it again: the job is keyed on the
+        PDF's hash, so a later upload of the same bytes queues a fresh one.
+
+        :return: The ``pdf_sha256`` whose staged PDF and figure crops the
+            caller must now delete, or ``None`` when something still holds
+            them — which includes every reference that came from PubMed
+            rather than from a PDF.
+        """
         with Session(self.engine) as session:
             session.execute(
                 sa_delete(ProjectReference).where(
@@ -1770,7 +1786,41 @@ class D3TextDB:
                     & (col(ProjectReference.reference_id) == reference_id)
                 )
             )
+            job = session.scalar(
+                select(PdfIngestJob).where(
+                    col(PdfIngestJob.reference_id) == reference_id
+                )
+            )
+            if job is None:
+                session.commit()
+                return None
+            session.execute(
+                sa_delete(PdfJobProject).where(
+                    (col(PdfJobProject.job_id) == job.job_id)
+                    & (col(PdfJobProject.project_id) == project_id)
+                )
+            )
+            subscriber = session.scalar(
+                select(col(PdfJobProject.project_id))
+                .where(col(PdfJobProject.job_id) == job.job_id)
+                .limit(1)
+            )
+            # A parsed article reaches projects that never uploaded it:
+            # adding it by its DOI matches the same row and links it with no
+            # subscription at all. Those projects read a body citing the
+            # crops, so the last subscriber leaving is not enough on its own.
+            reader = session.scalar(
+                select(col(ProjectReference.project_id))
+                .where(col(ProjectReference.reference_id) == reference_id)
+                .limit(1)
+            )
+            if subscriber is not None or reader is not None:
+                session.commit()
+                return None
+            pdf_sha256 = job.pdf_sha256
+            session.delete(job)
             session.commit()
+            return pdf_sha256
 
     # ------------------------------------------------------------------
     # Last-active project

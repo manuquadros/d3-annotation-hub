@@ -100,8 +100,11 @@ def add_reference_to_project(project_id: int, reference_id: int) -> None:
     annodb.add_reference_to_project(project_id, reference_id)
 
 
-def remove_reference_from_project(project_id: int, reference_id: int) -> None:
-    annodb.remove_reference_from_project(project_id, reference_id)
+def remove_reference_from_project(
+    project_id: int, reference_id: int
+) -> str | None:
+    """:return: The ``pdf_sha256`` whose files the caller must now delete."""
+    return annodb.remove_reference_from_project(project_id, reference_id)
 
 
 def set_user_last_project(user_id: UUID, project_id: int) -> None:

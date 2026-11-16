@@ -6688,7 +6688,7 @@
     },
     "/projects/{project_id}/references/{reference_id}": {
       "delete": {
-        "description": "Remove a reference from a project.",
+        "description": "Remove a reference from a project, with its PDF if it held the last.\n\nAn article imported from a PDF keeps the uploaded file and a directory of\nfigure crops. Both are deleted once no project holds the article any\nmore, since nothing can ever reach them again.",
         "operationId": "remove_reference",
         "parameters": [
           {

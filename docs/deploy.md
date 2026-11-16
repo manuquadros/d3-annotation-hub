@@ -239,12 +239,39 @@ Back `asset_dir` up with the database. Articles link their figures instead of
 embedding them, so a restored database whose asset directory is missing renders
 articles without their figures.
 
-**Neither directory is ever pruned.** A staged PDF is kept after a successful
-parse — that is what lets a failed import be retried by uploading the same file
-again — and a document's figure crops are kept for as long as the article
-exists. Both therefore grow with every import and never shrink, and there is no
-retention setting to turn on. Watch the free space on whichever filesystem holds
-them.
+### Keeping the two directories from growing
+
+Removing an imported article from the last project that has it deletes its
+staged PDF and its figure crops. That is the only thing in the application that
+prunes either directory, and it is a manager's action, not a scheduled one, so
+neither directory shrinks on its own.
+
+Put a retention sweep on `staging_dir`. A staged PDF is read only while its
+document is waiting for the worker or being parsed; nothing opens it afterwards,
+and uploading the same file again writes the bytes back under the same name, so
+retrying an import does not depend on the old copy. Sweeping files older than
+the longest a document ever waits in the queue is therefore safe — run this
+from a daily cron job or systemd timer, with the age raised above the longest
+backlog the deployment sees:
+
+```bash
+find /var/lib/annotationhub/pdf_staging -type f -mtime +14 -delete
+```
+
+It takes abandoned part-files from interrupted uploads along with the parsed
+ones. Sweeping a file a queued document still needs is recoverable rather than
+fatal: that document's import fails, and the reason the manager reads on the
+**Parsing queue** tells them to upload it again.
+
+**Do not sweep `asset_dir` by age.** A figure crop is cited by its article's
+stored text for as long as the article exists, so any crop is older than any
+threshold worth setting and still being served; deleting one leaves the article
+rendering without its figures. Crops do collect there with no article to hold
+them — from a parse that failed part-way, and from a removal interrupted between
+the database commit and the file deletion — but no article cites those, and
+nothing sweeps them.
+
+Watch the free space on whichever filesystem holds the two directories.
 
 ---
 

@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import secrets
+import shutil
 import string
 import tempfile
 import uuid
@@ -1953,14 +1954,37 @@ def fetch_pdf_asset(
     return response
 
 
+def _delete_pdf_files(pdf_sha256: str) -> None:
+    """Delete the staged PDF and the figure crops of one imported document.
+
+    Called once the rows are already gone, so an interrupted removal leaves
+    files nothing points at rather than an article whose figures have gone
+    missing. A staged PDF left behind that way is taken by the retention sweep
+    the deployment guide describes; nothing sweeps the crops.
+
+    Best-effort on each: an operator sweep may have taken either already, and
+    a file that is gone is the state this is reaching for, so a missing one
+    must not fail the removal that called it.
+    """
+    (PDF_STAGING_DIR / f"{pdf_sha256}.pdf").unlink(missing_ok=True)
+    shutil.rmtree(PDF_ASSET_DIR / pdf_sha256, ignore_errors=True)
+
+
 @app.delete("/projects/{project_id}/references/{reference_id}", status_code=204)
 def remove_reference(
     project_id: int,
     reference_id: int,
     _: Annotated[User, Depends(users.require_manager)],
 ) -> None:
-    """Remove a reference from a project."""
-    remove_reference_from_project(project_id, reference_id)
+    """Remove a reference from a project, with its PDF if it held the last.
+
+    An article imported from a PDF keeps the uploaded file and a directory of
+    figure crops. Both are deleted once no project holds the article any
+    more, since nothing can ever reach them again.
+    """
+    orphaned = remove_reference_from_project(project_id, reference_id)
+    if orphaned is not None:
+        _delete_pdf_files(orphaned)
 
 
 class QueueItem(BaseModel):
