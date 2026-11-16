@@ -90,9 +90,11 @@ def split_document(html: str) -> tuple[str | None, str]:
     byline are stored as columns — and everything else, the metadata panel
     included, stays with the body.
 
-    :raises ValueError: when the HTML is not the shell manuscribe assembles.
-        Falling back to storing the whole document as the body would repeat
-        the abstract inside it and shift every body offset.
+    :raises ValueError: when the HTML is not the shell manuscribe assembles,
+        or carries an abstract section this cannot read. Falling back to
+        storing the whole document as the body would repeat the abstract
+        inside it and shift every body offset; falling back to "no abstract"
+        would drop it.
     """
     start = html.find(_HEADER_END)
     end = html.rfind(_BODY_END)
@@ -103,6 +105,16 @@ def split_document(html: str) -> tuple[str | None, str]:
         )
     content = html[start + len(_HEADER_END) : end].strip()
     if not content.startswith(_ABSTRACT_OPEN):
+        # A paper with no abstract opens with the metadata panel or the body
+        # div. A <section> that is not the marker above means manuscribe
+        # respelled it: it emits <section> nowhere else, and its content
+        # sanitiser drops the tag, so OCR text cannot produce one. Reading
+        # that as "no abstract" would empty every abstract in silence.
+        if content.startswith("<section"):
+            raise ValueError(
+                "parsed document opens with a <section> that is not "
+                f"{_ABSTRACT_OPEN!r}: manuscribe's abstract markup changed"
+            )
         return None, content
     close = content.index(_ABSTRACT_CLOSE)
     abstract = content[len(_ABSTRACT_OPEN) : close].strip()

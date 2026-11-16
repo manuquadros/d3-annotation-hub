@@ -21,6 +21,7 @@ from manuscribe import (
     PdfInputError,
 )
 from manuscribe.pipeline import OcrModel
+from manuscribe.pipeline.assemble import _abstract_section, _document_shell
 from sqlalchemy import text
 from sqlmodel import Session
 
@@ -44,20 +45,22 @@ _ASSETS = pathlib.Path(tempfile.mkdtemp())
 def _document(
     abstract: str = _ABSTRACT, metadata: str = "", doi: str | None = "10.1/xyz"
 ) -> ParsedDocument:
-    """A ``ParsedDocument`` shaped like the shell manuscribe assembles."""
-    section = (
-        f"{pdf_worker._ABSTRACT_OPEN}\n{abstract}\n{pdf_worker._ABSTRACT_CLOSE}"
-        if abstract
-        else ""
-    )
-    html = (
-        '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-        "<title>A parsed article</title>\n"
-        "<style>body { font-family: Georgia, serif; }</style>\n</head>\n"
-        "<body>\n<header>\n  <h1>A parsed article</h1>\n"
-        "  <p>Doe, J.</p>\n</header>\n"
-        f"{section}\n{metadata}\n"
-        f'<div class="body">\n{_BODY}\n</div>\n</body>\n</html>'
+    """A ``ParsedDocument`` assembled by manuscribe's own shell helpers.
+
+    Deliberately manuscribe's private helpers and not
+    :data:`pdf_worker._ABSTRACT_OPEN`: the split markers *are* a coupling to
+    manuscribe's markup, so a fixture spelled from the worker's own constants
+    agrees with the worker by construction and could never catch that markup
+    drifting. Sourcing the shell here makes a version bump redden this file.
+    If upstream renames either helper the import fails at collection — a loud
+    failure naming the symbol, which is the point.
+    """
+    html = _document_shell(
+        title_html="A parsed article",
+        byline_html="Doe, J.",
+        abstract=_abstract_section([abstract] if abstract else []),
+        metadata=metadata,
+        body=_BODY,
     )
     return ParsedDocument(
         html=html, title="A parsed article", byline="Doe, J.", doi=doi
@@ -406,10 +409,44 @@ class TestARestartMidParse:
 
 
 class TestSplitDocument:
-    def test_html_that_is_not_the_document_shell_is_rejected(self):
+    def test_html_that_is_not_the_document_shell_is_rejected(self) -> None:
         """Storing it whole would repeat the abstract inside the body."""
         with pytest.raises(ValueError, match="shell"):
             pdf_worker.split_document("<p>just a paragraph</p>")
+
+    def test_the_marker_matches_the_section_manuscribe_emits(self) -> None:
+        """The coupling itself: manuscribe's tag against the worker's literal.
+
+        Manuscribe writes the abstract's opening tag, the worker matches it as
+        a string, and nothing but this test reads both.
+        """
+        abstract, body = pdf_worker.split_document(_document().html)
+
+        assert abstract == _ABSTRACT, (
+            "manuscribe's abstract section no longer opens with "
+            f"{pdf_worker._ABSTRACT_OPEN!r}; the abstract was folded into "
+            "the body instead of being stored in its own field"
+        )
+        assert _ABSTRACT not in body
+
+    def test_an_abstract_section_the_worker_cannot_read_is_rejected(
+        self,
+    ) -> None:
+        """Manuscribe switching to double-quoted attributes, simulated.
+
+        Reading that as "this paper has no abstract" would empty every
+        abstract silently, so it has to be an error instead.
+        """
+        html = _document_shell(
+            title_html="A parsed article",
+            byline_html="Doe, J.",
+            abstract=f'<section class="abstract">\n{_ABSTRACT}\n</section>',
+            metadata="",
+            body=_BODY,
+        )
+
+        with pytest.raises(ValueError, match="abstract"):
+            pdf_worker.split_document(html)
 
 
 def test_another_writer_commits_while_a_parse_is_in_flight(
