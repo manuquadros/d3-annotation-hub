@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Starting the API and the PDF import worker at the same moment against a new or newly upgraded database no longer kills one of them: whichever starts second now waits for the first to finish setting the database up instead of failing and needing a restart.
 - Restarting the PDF import worker no longer leaves the document it was parsing stuck as parsing for hours. The document goes back in the queue as the worker starts, so it is taken up again straight away.
 - Moving the server's PDF staging directory no longer strands the PDFs already queued in it: the import worker looks for each one wherever that directory points now, rather than where it pointed when the PDF was uploaded.
 - A queued PDF whose uploaded file is no longer on the server now says so on the Import PDFs page and asks for it to be uploaded again, instead of failing with a filesystem error.

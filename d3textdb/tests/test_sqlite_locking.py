@@ -1,7 +1,10 @@
 """Locking configuration of the SQLite engines."""
 
+import multiprocessing
 import threading
 import time
+from multiprocessing.queues import Queue
+from multiprocessing.synchronize import Barrier
 from pathlib import Path
 
 from sqlalchemy import Connection, text
@@ -84,3 +87,50 @@ def test_second_writer_waits_for_the_lock_instead_of_failing(
     with db.engine.connect() as conn:
         names = set(conn.execute(text("select name from project")).scalars())
     assert names == {"first", "second"}
+
+
+# Processes opening the same new database at once. Each one runs the whole
+# check-then-act schema setup, so any step that is not serialised loses.
+_COLD_STARTS = 4
+
+
+def _open_database(
+    path: str, ready: Barrier, outcomes: Queue[str | None]
+) -> None:
+    """Open ``path`` in step with the other processes, reporting the outcome.
+
+    Runs in a child interpreter, so it takes only picklable arguments and
+    imports the library itself.
+    """
+    from d3textdb import D3TextDB
+
+    ready.wait(timeout=60)
+    try:
+        D3TextDB(path=Path(path))
+    except Exception as exc:
+        outcomes.put(f"{type(exc).__name__}: {exc}")
+    else:
+        outcomes.put(None)
+
+
+def test_concurrent_cold_starts_all_open_the_database(tmp_path: Path) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Barrier(_COLD_STARTS)
+    outcomes: Queue[str | None] = ctx.Queue()
+    args = (str(tmp_path / "cold.db"), ready, outcomes)
+    processes = [
+        ctx.Process(target=_open_database, args=args)
+        for _ in range(_COLD_STARTS)
+    ]
+
+    for process in processes:
+        process.start()
+    # Drain before joining: a full pipe would deadlock a child on exit.
+    failures = [outcomes.get(timeout=120) for _ in processes]
+    for process in processes:
+        process.join(timeout=60)
+
+    assert all(process.exitcode == 0 for process in processes), (
+        f"exit codes: {[process.exitcode for process in processes]}"
+    )
+    assert failures == [None] * _COLD_STARTS

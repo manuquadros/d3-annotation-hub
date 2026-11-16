@@ -1,5 +1,6 @@
 """D3TextDB class and methods to interact with the database."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -142,6 +143,32 @@ _MAX_SQL_VARIABLES = 20000
 # rather than pinning a web worker behind it.
 _BUSY_TIMEOUT_MS = 5000
 
+
+@contextmanager
+def _schema_lock(path: os.PathLike[str] | None) -> Iterator[None]:
+    """Hold an advisory lock over the schema setup for ``path``.
+
+    Every step of that setup is check-then-act against the SQLite catalogue,
+    and the DDL it then emits -- ``CREATE TABLE``, ``CREATE INDEX``, ``ALTER
+    TABLE ADD COLUMN`` -- raises rather than yielding when the object is
+    already there, so two processes opening the same database cold both pass
+    the check and the loser's statement fails. SQLite's own write lock cannot
+    close that window: the checks are reads, which take no write lock, and the
+    FK rebuild has to be a transaction of its own, so the sequence cannot be
+    one. The lock therefore lives in a file beside the database, and the
+    kernel drops it however the process exits.
+
+    An in-memory database is private to this process: nothing to serialise
+    against, and no file to put a lock beside.
+    """
+    if path is None:
+        yield
+        return
+    with open(f"{path}-schema.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 # A JSON-ready row of scalars handed to the API layer.
 type Row = dict[str, str | int | None]
 
@@ -223,12 +250,13 @@ class D3TextDB:
             "connect",
             lambda dbapi_con, _: dbapi_con.executescript(pragmas),
         )
-        SQLModel.metadata.create_all(self.engine)
-        self._migrate_fk_on_update_cascade()
-        self._migrate_reference_body_format()
-        self._migrate_pdf_queue_index()
-        self._migrate_pdf_job_filename()
-        self._setup_fts()
+        with _schema_lock(path):
+            SQLModel.metadata.create_all(self.engine)
+            self._migrate_fk_on_update_cascade()
+            self._migrate_reference_body_format()
+            self._migrate_pdf_queue_index()
+            self._migrate_pdf_job_filename()
+            self._setup_fts()
 
     def __del__(self) -> None:
         self.engine.dispose()

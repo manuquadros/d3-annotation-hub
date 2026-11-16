@@ -4,6 +4,7 @@
 *.db
 *.db-wal
 *.db-shm
+*.db-schema.lock
 config.toml
 init_vars.sh
 .env*
