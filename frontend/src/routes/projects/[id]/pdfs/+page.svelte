@@ -1,5 +1,6 @@
 <script lang="ts">
     import "$lib/styles/management.css";
+    import { invalidateAll } from "$app/navigation";
     import ImportProgress from "$lib/components/ImportProgress.svelte";
     import { errorDetail, jsonDetail } from "$lib/utils/http";
     import {
@@ -42,12 +43,22 @@
             }
             jobs = (await res.json()) as PdfJob[];
             errorMessage = null;
+            // Each finished parse links its article into this project, which
+            // the sidebar queue reads through the layout load. Nothing else
+            // reruns that load while the manager waits on this page.
+            const done = jobs.filter((job) => job.status === "done").length;
+            if (finished !== null && done > finished) void invalidateAll();
+            finished = done;
             return isBatchRunning(jobs);
         } catch (err) {
             errorMessage = err instanceof Error ? err.message : String(err);
             return true;
         }
     }
+
+    // Jobs already done when this page started polling: the articles they
+    // produced are in the queue the current load already read.
+    let finished: number | null = null;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pollGeneration = 0;

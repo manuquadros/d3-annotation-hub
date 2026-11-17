@@ -261,6 +261,7 @@ describe("admin page uses the shared design system", () => {
         isCurator: false,
         isProjectManager: false,
         currentProjectId: null,
+        queue: null,
         isSuperuser: true as const,
         isProjectCreator: true,
         projects: [],
@@ -410,6 +411,7 @@ describe("Digidive owns every .btn on the admin page", () => {
         isCurator: false,
         isProjectManager: false,
         currentProjectId: null,
+        queue: null,
         isSuperuser: true as const,
         isProjectCreator: true,
         projects: [sampleProject],
@@ -596,6 +598,7 @@ describe("the hub pages share one nav-card component", () => {
         isProjectManager: true,
         projects: [],
         currentProjectId: 1,
+        queue: null,
     };
 
     const projectHubData = { ...layoutData, projectName: "My Project" };

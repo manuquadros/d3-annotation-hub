@@ -1,5 +1,7 @@
 import { redirect } from "@sveltejs/kit";
 import { API_BASE_URL } from "$lib/config";
+import type { QueueItem } from "$lib/api";
+import { showsAnnotationQueue } from "$lib/utils/sidebarQueue";
 import type { LayoutServerLoad } from "./$types";
 
 export const load: LayoutServerLoad = async ({ cookies, url }) => {
@@ -19,6 +21,7 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
             isProjectManager: false,
             projects: [],
             currentProjectId: null,
+            queue: null,
         };
 
     const headers = { Authorization: `Bearer ${token}` };
@@ -75,6 +78,23 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
         }
     }
 
+    // The sidebar queue is layout data, not a widget's own fetch: a PDF the
+    // worker finishes mid-session joins the queue on the server, and only a
+    // load that reruns — on navigation, or on the import page's
+    // `invalidateAll()` — brings it into the sidebar. `null` means the read
+    // failed, which the sidebar reports rather than showing an empty queue.
+    let queue: QueueItem[] | null = null;
+    if (
+        currentProjectId !== null &&
+        showsAnnotationQueue({ isSuperuser, isCurator, isAnnotator })
+    ) {
+        const queueRes = await fetch(
+            `${API_BASE_URL}/projects/${currentProjectId}/queue`,
+            { headers },
+        );
+        queue = queueRes.ok ? await queueRes.json() : null;
+    }
+
     return {
         authenticated: true,
         isSuperuser,
@@ -84,6 +104,7 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
         isProjectManager,
         projects,
         currentProjectId,
+        queue,
         email: me?.email ?? null,
     };
 };

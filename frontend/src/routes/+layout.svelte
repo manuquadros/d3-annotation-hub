@@ -9,6 +9,7 @@
     import { page } from "$app/stores";
     import { auth } from "$lib/auth.svelte";
     import AnnotationQueue from "$lib/components/AnnotationQueue.svelte";
+    import { showsAnnotationQueue } from "$lib/utils/sidebarQueue";
     import ProjectSwitcher from "$lib/components/ProjectSwitcher.svelte";
     import "../styles.css";
     let { children, data } = $props();
@@ -244,11 +245,12 @@
                         </nav>
                     {/if}
 
-                    {#if !data.isSuperuser && !data.isCurator && data.isAnnotator && data.currentProjectId !== null}
+                    {#if data.currentProjectId !== null && showsAnnotationQueue(data)}
                         <nav class="queue-wrapper">
                             <p class="title">Annotation Queue</p>
                             <AnnotationQueue
                                 projectId={data.currentProjectId}
+                                items={data.queue}
                             />
                         </nav>
                     {/if}

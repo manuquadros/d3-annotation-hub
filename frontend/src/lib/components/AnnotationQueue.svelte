@@ -1,34 +1,21 @@
 <script lang="ts">
-    import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/stores";
-    import {
-        fetchQueue,
-        markQueueItemComplete,
-        markQueueItemIncomplete,
-    } from "$lib/api";
+    import { markQueueItemComplete, markQueueItemIncomplete } from "$lib/api";
     import type { QueueItem } from "$lib/api";
 
-    let { projectId }: { projectId: number } = $props();
+    let { projectId, items }: { projectId: number; items: QueueItem[] | null } =
+        $props();
 
-    let queue = $state<QueueItem[]>([]);
-    let error = $state<string | null>(null);
-    let loading = $state(true);
+    // Writable: the completion toggle overwrites it optimistically, and a
+    // rerun of the layout load takes it back over — which is how an article
+    // the import worker just finished reaches the sidebar without a reload.
+    let queue = $derived<QueueItem[]>(items ?? []);
 
     let currentRef = $derived($page.url.searchParams.get("ref"));
 
     let incomplete = $derived(queue.filter((item) => !item.completed));
     let completed = $derived(queue.filter((item) => item.completed));
-
-    onMount(async () => {
-        try {
-            queue = await fetchQueue(projectId);
-        } catch (e) {
-            error = e instanceof Error ? e.message : "Failed to load queue";
-        } finally {
-            loading = false;
-        }
-    });
 
     async function toggleComplete(item: QueueItem) {
         const wasCompleted = item.completed;
@@ -49,10 +36,8 @@
     }
 </script>
 
-{#if loading}
-    <span class="queue-status">Loading...</span>
-{:else if error}
-    <span class="queue-status queue-error">{error}</span>
+{#if items === null}
+    <span class="queue-status queue-error">Failed to load queue</span>
 {:else if queue.length === 0}
     <span class="queue-status">Queue is empty</span>
 {:else}

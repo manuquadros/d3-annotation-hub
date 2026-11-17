@@ -47,6 +47,7 @@ const layoutData = {
     isAnnotator: true,
     isProjectManager: true,
     currentProjectId: 7,
+    queue: null,
     email: "manager@example.com",
 };
 

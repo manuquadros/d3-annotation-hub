@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { render, fireEvent, waitFor } from "@testing-library/svelte";
+import { invalidateAll } from "$app/navigation";
 import {
     annotateHref,
     describeUpload,
@@ -12,6 +13,13 @@ import {
 } from "$lib/utils/pdfJobs";
 import { load as pdfPageLoad } from "../../routes/projects/[id]/pdfs/+page.server";
 import PdfImportPage from "../../routes/projects/[id]/pdfs/+page.svelte";
+
+vi.mock("$app/navigation", () => ({
+    goto: vi.fn(() => Promise.resolve()),
+    invalidateAll: vi.fn(() => Promise.resolve()),
+}));
+
+const invalidateAllMock = vi.mocked(invalidateAll);
 
 function job(
     job_id: number,
@@ -210,6 +218,33 @@ describe("PDF import page — polling", () => {
         for (const [, init] of fetchMock.mock.calls) {
             expect(init?.method ?? "GET").toBe("GET");
         }
+    });
+});
+
+describe("PDF import page — sidebar queue", () => {
+    test("a parse that finishes while the page is open refreshes the queue", async () => {
+        fetchMock
+            .mockResolvedValueOnce(json([job(1, "leased")]))
+            .mockResolvedValue(json([job(1, "done", { reference_id: 42 })]));
+        render(PdfImportPage, { props: PROPS });
+
+        await settle();
+        expect(invalidateAllMock).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(invalidateAllMock).toHaveBeenCalled();
+    });
+
+    test("articles already parsed before the page opened refresh nothing", async () => {
+        fetchMock.mockResolvedValue(
+            json([job(1, "done", { reference_id: 42 }), job(2, "pending")]),
+        );
+        render(PdfImportPage, { props: PROPS });
+
+        await settle();
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(invalidateAllMock).not.toHaveBeenCalled();
     });
 });
 
