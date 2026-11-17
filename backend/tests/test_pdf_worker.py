@@ -68,6 +68,17 @@ def _document(
     )
 
 
+def _ocr_unavailable(cause: Exception) -> OcrUnavailableError:
+    """manuscribe's one error for an outage and a timed-out page alike.
+
+    Only the cause it preserves tells the two apart, and it is what the
+    worker classifies on, so a fixture raised without one exercises neither.
+    """
+    exc = OcrUnavailableError("OCR request failed")
+    exc.__cause__ = cause
+    return exc
+
+
 class _FakeOcr(OcrModel):
     """A connection bundle that contacts nothing, counting pool rebuilds.
 
@@ -231,12 +242,35 @@ class TestRetryClassification:
     ):
         """The document is fine; only the server is not."""
         ocr = _FakeOcr()
+        down = _ocr_unavailable(httpx.ConnectError("refused"))
         for _ in range(4):
-            assert not _run(monkeypatch, ocr, OcrUnavailableError("down"))
+            assert not _run(monkeypatch, ocr, down)
 
         job = _job(queued)
         assert job.status is PdfIngestStatus.pending
         assert job.attempts == 4
+
+    def test_a_page_that_times_out_is_retried_then_failed(
+        self, queued, monkeypatch
+    ):
+        """An outage ends; a page that never finishes generating does not.
+
+        Every lease re-parses the document, reaches the same page and spends
+        the same budget waiting on it, so retrying it without a cap burns the
+        GPU forever.
+        """
+        ocr = _FakeOcr()
+        timed_out = _ocr_unavailable(httpx.ReadTimeout("read timed out"))
+        assert not _run(monkeypatch, ocr, timed_out)
+        assert _job(queued).status is PdfIngestStatus.pending
+
+        assert _run(monkeypatch, ocr, timed_out)
+        job = _job(queued)
+        assert job.status is PdfIngestStatus.failed
+        assert job.attempts == 2
+        # The timeout's own message is empty, so the job would otherwise
+        # reach the import page with no reason on it at all.
+        assert job.error == pdf_worker._OCR_TIMEOUT_ERROR
 
     def test_a_persistent_outage_rebuilds_the_connection_pool(
         self, queued, monkeypatch

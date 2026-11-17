@@ -11,6 +11,7 @@ import shutil
 import time
 from pathlib import Path
 
+import httpx
 from d3textdb.schema import BodyFormat, Reference
 from manuscribe import (
     ImageSink,
@@ -40,10 +41,10 @@ _log = logging.getLogger(__name__)
 # the job that was leased went back.
 _IDLE_SECONDS = 5.0
 
-# A garbled response is usually transient, but may be a genuine defect; the cap
-# turns the second kind into a failed job a manager can see instead of a loop
-# that re-burns the GPU forever.
-_MAX_RESPONSE_ATTEMPTS = 2
+# A garbled response, or a page the OCR server never finished, is usually
+# transient, but may be a genuine defect; the cap turns the second kind into a
+# failed job a manager can see instead of a loop that re-burns the GPU forever.
+_MAX_RETRY_ATTEMPTS = 2
 
 # How many leases a document may take before the start-up reclaim gives up on
 # it. Nothing else can: the in-process caps below only fire when the parser
@@ -68,6 +69,17 @@ _RECLAIM_ERROR = (
 _MISSING_PDF_ERROR = (
     "The uploaded PDF is no longer in the staging directory. Upload it again "
     "to retry it."
+)
+
+# What a manager reads for a document abandoned because a page outlived the
+# OCR server's per-request budget. Written out rather than taken from the
+# cause, which is an httpx timeout whose message is usually empty, and it says
+# a re-upload is pointless: the next pass reaches the same page and waits out
+# the same budget.
+_OCR_TIMEOUT_ERROR = (
+    "A page of this PDF was still being read when the time allowed for one "
+    "page ran out, on every attempt. Uploading it again will stop on the "
+    "same page."
 )
 
 # Root-relative on purpose: the hostname would otherwise be frozen into body
@@ -176,19 +188,27 @@ def handle_parse_error(
         warn_if_reclaimed(fail_pdf_job(job_id, error, attempts), job_id)
         return True
     if isinstance(exc, OcrUnavailableError):
-        if attempts > 1:
-            # A restarted vLLM leaves the pooled sockets dead and the cached
-            # context window stale. A reconnect that fails in turn leaves the
-            # bundle intact, and the server being down is what is already
-            # being retried.
-            with contextlib.suppress(OcrUnavailableError):
-                ocr.reconnect()
-        warn_if_reclaimed(requeue_pdf_job(job_id, attempts), job_id)
-        return False
-    # An OcrResponseError, or anything else manuscribe raises at its
-    # boundary: retried, but capped, so a real defect surfaces as a failed
-    # job instead of looping.
-    if attempts >= _MAX_RESPONSE_ATTEMPTS:
+        # manuscribe reports an outage and a page that outlived the
+        # per-request budget as the same error, and only the cause tells them
+        # apart. An outage ends on its own, so it is retried without a cap; a
+        # page that never finishes generating does not, and the next lease
+        # re-parses the document only to wait out the same budget on the same
+        # page, so it belongs with the capped retries below.
+        if not isinstance(exc.__cause__, httpx.TimeoutException):
+            if attempts > 1:
+                # A restarted vLLM leaves the pooled sockets dead and the
+                # cached context window stale. A reconnect that fails in turn
+                # leaves the bundle intact, and the server being down is what
+                # is already being retried.
+                with contextlib.suppress(OcrUnavailableError):
+                    ocr.reconnect()
+            warn_if_reclaimed(requeue_pdf_job(job_id, attempts), job_id)
+            return False
+        error = _OCR_TIMEOUT_ERROR
+    # A timed-out page, an OcrResponseError, or anything else manuscribe
+    # raises at its boundary: retried, but capped, so a real defect surfaces
+    # as a failed job instead of looping.
+    if attempts >= _MAX_RETRY_ATTEMPTS:
         warn_if_reclaimed(fail_pdf_job(job_id, error, attempts), job_id)
         return True
     warn_if_reclaimed(requeue_pdf_job(job_id, attempts), job_id)
