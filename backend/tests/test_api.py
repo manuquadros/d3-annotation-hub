@@ -3,7 +3,7 @@ from uuid import UUID
 from d3textdb.schema import UserAuth
 
 from ahbackend.api.api import can_access_project, can_curate_project
-from ahbackend.db.queries import _clamp_limit, _clamp_offset
+from ahbackend.db.queries import _clamp_limit, _clamp_offset, _queue_label
 from ahbackend.utils import cse_citation
 
 _DUMMY_UUID = UUID("00000000-0000-0000-0000-000000000000")
@@ -74,6 +74,22 @@ class TestCseCitation:
 
     def test_empty_authors(self):
         assert cse_citation("", 2004) == "2004"
+
+
+class TestQueueLabel:
+    def test_a_reference_with_authors_and_a_year_shows_its_citation_key(self):
+        assert _queue_label("Smith, J.", 2004, "A title") == "Smith 2004"
+
+    def test_a_year_alone_still_builds_a_key(self):
+        assert _queue_label("", 2004, "A title") == "2004"
+
+    def test_a_pdf_with_no_author_or_year_shows_its_title(self):
+        """ "0" names nothing; an imported PDF at least has a title."""
+        assert _queue_label("", 0, "A parsed article") == "A parsed article"
+
+    def test_a_reference_with_nothing_to_show_says_so_to_the_caller(self):
+        """The caller falls back to the identifier on an empty label."""
+        assert _queue_label("", 0, "") == ""
 
 
 class TestClampPagination:

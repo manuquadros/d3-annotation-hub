@@ -418,6 +418,18 @@ def get_reference_annotation(
     )
 
 
+def _queue_label(authors: str, year: int, title: str) -> str:
+    """What the annotation queue shows for a reference.
+
+    The CSE key wherever there is one to build. An article imported as a PDF
+    whose DOI resolved to nothing has neither author nor year, and a key of
+    "0" names nothing, so its title stands in.
+    """
+    if authors or year:
+        return cse_citation(authors, year)
+    return title
+
+
 def _queue_identifier(
     pubmed_id: int | None, doi: str | None, reference_id: int
 ) -> str:
@@ -436,7 +448,8 @@ def get_project_queue_with_status(
     Returns a list of (identifier, citation, completed) tuples where identifier
     is the pubmed_id string when available, otherwise the doi, otherwise the
     ``ref:``-tagged reference_id, and citation is a CSE-style key (e.g. "Smith
-    et al. 2004").
+    et al. 2004"), the title of a reference with no author or year to build one
+    from, or the identifier itself when it has no title either.
     """
     with Session(annodb.engine) as session:
         completed_ref_ids = set(
@@ -457,6 +470,7 @@ def get_project_queue_with_status(
                 col(Reference.reference_id),
                 col(Reference.authors),
                 col(Reference.year),
+                col(Reference.title),
             )
             .join(
                 ProjectReference,
@@ -464,14 +478,17 @@ def get_project_queue_with_status(
             )
             .where(col(ProjectReference.project_id) == project_id)
         ).all()
-        return [
-            (
-                _queue_identifier(pubmed_id, doi, ref_id),
-                cse_citation(authors, year),
-                ref_id in completed_ref_ids,
+        queue = []
+        for pubmed_id, doi, ref_id, authors, year, title in rows:
+            identifier = _queue_identifier(pubmed_id, doi, ref_id)
+            queue.append(
+                (
+                    identifier,
+                    _queue_label(authors, year, title) or identifier,
+                    ref_id in completed_ref_ids,
+                )
             )
-            for pubmed_id, doi, ref_id, authors, year in rows
-        ]
+        return queue
 
 
 def get_curated_annotation(
