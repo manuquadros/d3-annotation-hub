@@ -621,6 +621,10 @@ Import PDFs page, and uploading it again retries it.
 The staged PDFs and figure crops live outside the checkout (step 7), so `git
 pull`, a rebuild and a reinstall all leave them alone.
 
+There is no migration step to run. The backend brings the database up to the
+current schema each time it opens it — see
+[Schema change](backend/db.md#schema-change).
+
 ```bash
 cd /opt/annotationhub/app
 sudo -u annotationhub git pull
