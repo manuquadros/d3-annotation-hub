@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 import ahbackend.api.api as api_module
 import ahbackend.db.operations as operations_module
 import ahbackend.db.queries as queries_module
+from ahbackend import pdf_worker
 from ahbackend.api.api import app
 
 
@@ -48,6 +49,17 @@ def _reset_rate_limiter():
     app.state.limiter.reset()
     yield
     app.state.limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_crossref(monkeypatch):
+    """Keep the PDF worker's DOI lookup off the network.
+
+    A test that wants a bibliographic record patches the same seam with one of
+    its own; every other parse behaves as it does for a DOI Crossref has no
+    work under, which is what leaves the bibliographic columns empty.
+    """
+    monkeypatch.setattr(pdf_worker, "fetch_metadata_from_doi", lambda doi: None)
 
 
 @pytest.fixture()
