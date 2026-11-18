@@ -72,6 +72,10 @@ class TestCseCitation:
             == "Bhakta et al. 2004"
         )
 
+    def test_placeholder_year_is_dropped(self):
+        assert cse_citation("Smith, J.", 0) == "Smith"
+        assert cse_citation("Smith, J.; Jones, A.", 0) == "Smith & Jones"
+
     def test_empty_authors(self):
         assert cse_citation("", 2004) == "2004"
 
