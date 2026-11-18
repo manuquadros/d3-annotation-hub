@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Figures from an imported PDF appear in the article, loaded as separate images so the article text itself stays small; they are visible only to members of a project the PDF was uploaded to.
-- A PDF uploaded to a project is parsed in the background and joins the annotation queue as soon as it is ready, without waiting for the rest of the batch. Its title, authors and DOI come from the document; journal, volume, pages and year are left blank, because a PDF does not carry them.
+- A PDF uploaded to a project is parsed in the background and joins the annotation queue as soon as it is ready, without waiting for the rest of the batch. Its title, authors and DOI come from the document; journal, volume, pages and year come from the DOI, and stay blank when it is missing or registered to another article.
 - An article with no author or year to build a citation key from is now listed in the annotation queue under its title, instead of as "0".
 - Project managers can upload PDFs to a project. Files are accepted and queued for background parsing straight away; uploading the same PDF twice does not parse it twice, one another project already had parsed joins this project's queue at once, and one whose parse failed is retried by uploading it again.
 - Project managers get an Import PDFs page, which uploads a batch and then tracks it: a progress bar over the batch, each PDF shown as queued, parsing, finished with a link into the annotation queue, or failed with the reason. Closing the page or navigating away does not interrupt parsing, and reopening it picks the batch back up.
@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restarting the PDF import worker no longer leaves the document it was parsing stuck as parsing for hours. The document goes back in the queue as the worker starts, so it is taken up again straight away.
 - Moving the server's PDF staging directory no longer strands the PDFs already queued in it: the import worker looks for each one wherever that directory points now, rather than where it pointed when the PDF was uploaded.
 - A queued PDF whose uploaded file is no longer on the server now says so on the Import PDFs page and asks for it to be uploaded again, instead of failing with a filesystem error.
+- A PDF with a page the OCR server never finishes reading is now marked failed after a retry, with a reason saying the same page will stop it again, instead of being read from the start over and over while the rest of the queue waits behind it. A server that is simply down is still waited out as before.
 - A PDF that the import worker takes up again and again without any parse ever finishing is now marked failed, with that reason on the Import PDFs page, instead of being retried forever while the rest of the queue waits behind it. Uploading it again retries it.
 - A PDF refused during an upload now says why it was refused — it is not a PDF, it is over the size limit for one file, or the batch had no room left for it — instead of listing the filename with no explanation.
 - Asking for the import progress of a project that does not exist now says so, instead of answering as though the project were there with nothing queued.

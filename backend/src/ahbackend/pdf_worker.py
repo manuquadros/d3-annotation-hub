@@ -9,6 +9,7 @@ import contextlib
 import logging
 import shutil
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,7 @@ from manuscribe import (
     load_ocr_model,
 )
 from manuscribe.pipeline import OcrModel
+from xmlparser import ArticleMeta
 
 from ahbackend.config import PDF_ASSET_DIR, PDF_STAGING_DIR, VLLM_URL
 from ahbackend.db.operations import (
@@ -33,6 +35,7 @@ from ahbackend.db.operations import (
     requeue_pdf_job,
     store_reference,
 )
+from ahbackend.fetch import fetch_metadata_from_doi
 from ahbackend.utils import persisted_id
 
 _log = logging.getLogger(__name__)
@@ -45,6 +48,12 @@ _IDLE_SECONDS = 5.0
 # transient, but may be a genuine defect; the cap turns the second kind into a
 # failed job a manager can see instead of a loop that re-burns the GPU forever.
 _MAX_RETRY_ATTEMPTS = 2
+
+# How alike the two titles must read before a DOI's record is believed to
+# describe the document it was taken from. Loose enough for OCR to drop a
+# diacritic or a subtitle's punctuation, tight enough that the record of a
+# paper listed in the bibliography is not mistaken for this one.
+_TITLE_AGREEMENT = 0.8
 
 # How many leases a document may take before the start-up reclaim gives up on
 # it. Nothing else can: the in-process caps below only fire when the parser
@@ -134,27 +143,110 @@ def split_document(html: str) -> tuple[str | None, str]:
     return abstract or None, body
 
 
-def reference_from(doc: ParsedDocument) -> Reference:
+def titles_agree(ocr_title: str, record_title: str) -> bool:
+    """Whether a DOI's record describes the document it was taken from.
+
+    manuscribe reports a best-effort DOI, and a scan that carries none of its
+    own can yield one printed in the bibliography or in a publisher's
+    boilerplate. The record behind such a DOI would put another article's
+    journal, year and authors on this one, and the header read off the
+    document is the only witness against it. A document whose own title was
+    unreadable has no witness to offer, so the DOI is taken at its word.
+    """
+    if not ocr_title or not record_title:
+        return True
+    ratio = SequenceMatcher(
+        None, ocr_title.casefold(), record_title.casefold()
+    ).ratio()
+    return ratio >= _TITLE_AGREEMENT
+
+
+def reference_from(
+    doc: ParsedDocument, meta: ArticleMeta | None = None
+) -> Reference:
     """Map a parsed PDF onto the row the annotation queue reads.
 
-    A PDF carries no journal, volume, pages or year and the columns are not
-    nullable, so they are stored empty: an article recovered from a PDF must
-    not display bibliographic data it never had. Filling them from the DOI is
-    a separate piece of work.
+    A PDF carries no journal, volume, pages or year of its own. They come from
+    the DOI's bibliographic record when there is one that describes this
+    document, and are stored empty otherwise — the columns are not nullable —
+    so an article recovered from a PDF never displays bibliographic data
+    nothing vouches for.
+
+    The title and byline the parse read off the document win wherever they are
+    not empty: those were read from this article, while the DOI behind the
+    record is best-effort.
+
+    :param meta: The DOI's record, or ``None`` when the document carried no
+        DOI, Crossref had no work under it, or the lookup failed.
     """
     abstract, body = split_document(doc.html)
+    if meta is not None and not titles_agree(doc.title, meta.title):
+        _log.warning(
+            "DOI %s resolves to %r, which is not the parsed document %r; "
+            "storing the article without its bibliographic data",
+            doc.doi,
+            meta.title,
+            doc.title,
+        )
+        meta = None
+    meta = meta or ArticleMeta()
     return Reference(
         doi=doc.doi,
-        authors=doc.byline,
-        title=doc.title,
-        journal="",
-        volume="",
-        pages="",
-        year=0,
+        authors=doc.byline or meta.authors,
+        title=doc.title or meta.title,
+        journal=meta.journal,
+        volume=meta.volume,
+        number=meta.number,
+        pages=meta.pages,
+        year=meta.year,
         abstract=abstract,
         body=body,
         body_format=BodyFormat.html,
     )
+
+
+def doi_metadata(doi: str | None) -> ArticleMeta | None:
+    """Look up the bibliographic record for ``doi``, or say there is none.
+
+    Bibliographic data is worth a request and not worth a parse: a document
+    that took minutes of the single GPU lands with the fields the PDF itself
+    carried when the lookup cannot be made, and keeps its DOI for a later pass
+    to fill the rest in.
+    """
+    if doi is None:
+        return None
+    try:
+        meta = fetch_metadata_from_doi(doi)
+    except (httpx.HTTPError, ValueError) as exc:
+        # %r, not %s: a timeout stringifies to nothing at all, so the class
+        # name is the whole diagnosis.
+        _log.warning(
+            "could not read the bibliographic record for DOI %s: %r", doi, exc
+        )
+        return None
+    if meta is None:
+        _log.info("no bibliographic record is registered for DOI %s", doi)
+    return meta
+
+
+def describe(exc: BaseException) -> str:
+    """Render an exception and the chain of causes under it as one line.
+
+    manuscribe's boundary errors name the stage that failed and not the
+    fault: an ``OcrUnavailableError`` carries the server URL, and the httpx
+    error that produced it — a timeout, a refused connection, a 500 — hangs
+    off ``__cause__``. Several of those stringify to nothing at all
+    (``httpx.ReadTimeout``), so the class name is the only diagnosis there
+    is and has to be printed beside the message.
+    """
+    parts = []
+    cause: BaseException | None = exc
+    while cause is not None:
+        text = str(cause)
+        name = type(cause).__name__
+        parts.append(f"{name}: {text}" if text else name)
+        cause = cause.__cause__
+    return " <- caused by ".join(parts)
 
 
 def warn_if_reclaimed(held: bool, job_id: int) -> None:
@@ -272,13 +364,16 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
             fail_pdf_job(job_id, _MISSING_PDF_ERROR, job.attempts), job_id
         )
         return True
+    started = time.monotonic()
     try:
         doc = lightonocr_pdf_to_document(
             source,
             ocr=ocr,
             encode_image=asset_sink(asset_dir, job.pdf_sha256),
         )
-        reference_id = store_reference(reference_from(doc))
+        reference_id = store_reference(
+            reference_from(doc, doi_metadata(doc.doi))
+        )
         if not complete_pdf_job(job_id, reference_id, job.attempts):
             _log.warning(
                 "PDF job %d was reclaimed mid-parse; another worker owns it "
@@ -288,8 +383,19 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
                 reference_id,
             )
     except ManuscribeError as exc:
-        _log.warning("PDF job %d could not be parsed: %s", job_id, exc)
-        return handle_parse_error(ocr, job_id, job.attempts, exc)
+        settled = handle_parse_error(ocr, job_id, job.attempts, exc)
+        # Logged after the disposition, not before it: a job the OCR server
+        # was merely unreachable for goes back to the queue and is tried
+        # again in seconds, which reads nothing like the same line on a job
+        # nothing will retry.
+        _log.warning(
+            "PDF job %d could not be parsed after %.0fs (%s): %s",
+            job_id,
+            time.monotonic() - started,
+            "not retried" if settled else "back in the queue",
+            describe(exc),
+        )
+        return settled
     except Exception as exc:
         # A defect on this side is not fixed by retrying, and letting it out
         # would wedge the queue behind a worker that restarts straight back

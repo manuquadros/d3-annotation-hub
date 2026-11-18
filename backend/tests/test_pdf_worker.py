@@ -25,6 +25,7 @@ from manuscribe.pipeline.assemble import _abstract_section, _document_shell
 from manuscribe.pipeline.model import _resolve_ocr_concurrency
 from sqlalchemy import text
 from sqlmodel import Session
+from xmlparser import ArticleMeta
 
 import ahbackend.db.operations as operations_module
 import ahbackend.db.queries as queries_module
@@ -206,6 +207,39 @@ class TestAParsedDocument:
         assert ref.title == "A parsed article"
         assert ref.doi == "10.1/xyz"
 
+    def test_the_doi_fills_the_fields_the_pdf_lacks(
+        self, queued, db, monkeypatch
+    ):
+        """The lookup the loop makes reaches the stored row.
+
+        The mapping itself, and the record that is refused because it
+        describes another article, are covered in ``test_doi_metadata.py``.
+        """
+        monkeypatch.setattr(
+            pdf_worker,
+            "fetch_metadata_from_doi",
+            lambda doi: ArticleMeta(
+                title="A parsed article",
+                authors="Roe, R.",
+                journal="Journal of Parsing",
+                volume="7",
+                pages="1-9",
+                year=2019,
+            ),
+        )
+
+        _run(monkeypatch, _FakeOcr(), _document())
+
+        ref = _stored(db, queued)
+        assert (ref.journal, ref.volume, ref.pages, ref.year) == (
+            "Journal of Parsing",
+            "7",
+            "1-9",
+            2019,
+        )
+        # The parse read this document's own byline; the record's is a fallback.
+        assert ref.authors == "Doe, J."
+
     def test_the_article_joins_the_project_queue(self, queued, db, monkeypatch):
         assert _run(monkeypatch, _FakeOcr(), _document())
 
@@ -293,6 +327,19 @@ class TestRetryClassification:
 
         assert ocr.reconnects == 1
         assert _job(queued).status is PdfIngestStatus.pending
+
+    def test_the_log_names_the_fault_and_the_disposition(
+        self, queued, monkeypatch, caplog
+    ):
+        """A blank-stringing cause is the whole reason the class is logged."""
+        exc = OcrUnavailableError("OCR request to http://ocr:8000/v1 failed")
+        exc.__cause__ = httpx.ReadTimeout("")
+
+        with caplog.at_level(logging.WARNING):
+            assert not _run(monkeypatch, _FakeOcr(), exc)
+
+        assert "back in the queue" in caplog.text
+        assert "ReadTimeout" in caplog.text
 
     def test_the_job_records_the_original_cause(self, queued, monkeypatch):
         """The typed error names the stage; its cause names the fault."""
