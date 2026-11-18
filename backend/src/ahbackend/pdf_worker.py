@@ -49,10 +49,9 @@ _IDLE_SECONDS = 5.0
 # failed job a manager can see instead of a loop that re-burns the GPU forever.
 _MAX_RETRY_ATTEMPTS = 2
 
-# How alike the two titles must read before a DOI's record is believed to
-# describe the document it was taken from. Loose enough for OCR to drop a
-# diacritic or a subtitle's punctuation, tight enough that the record of a
-# paper listed in the bibliography is not mistaken for this one.
+# How alike the parsed title and the registered one must read before the
+# difference is worth logging. Loose enough that OCR dropping a diacritic or a
+# subtitle's punctuation is not reported as a disagreement.
 _TITLE_AGREEMENT = 0.8
 
 # How many leases a document may take before the start-up reclaim gives up on
@@ -143,57 +142,45 @@ def split_document(html: str) -> tuple[str | None, str]:
     return abstract or None, body
 
 
-def titles_agree(ocr_title: str, record_title: str) -> bool:
-    """Whether a DOI's record describes the document it was taken from.
-
-    manuscribe reports a best-effort DOI, and a scan that carries none of its
-    own can yield one printed in the bibliography or in a publisher's
-    boilerplate. The record behind such a DOI would put another article's
-    journal, year and authors on this one, and the header read off the
-    document is the only witness against it. A document whose own title was
-    unreadable has no witness to offer, so the DOI is taken at its word.
-    """
-    if not ocr_title or not record_title:
-        return True
-    ratio = SequenceMatcher(
-        None, ocr_title.casefold(), record_title.casefold()
-    ).ratio()
-    return ratio >= _TITLE_AGREEMENT
-
-
 def reference_from(
     doc: ParsedDocument, meta: ArticleMeta | None = None
 ) -> Reference:
     """Map a parsed PDF onto the row the annotation queue reads.
 
-    A PDF carries no journal, volume, pages or year of its own. They come from
-    the DOI's bibliographic record when there is one that describes this
-    document, and are stored empty otherwise — the columns are not nullable —
-    so an article recovered from a PDF never displays bibliographic data
-    nothing vouches for.
+    The DOI's record is the bibliographic authority wherever it has one, the
+    title and byline included, and what the parse read off the page fills only
+    what the record leaves empty. That way round because a registered record
+    is filed by the publisher while the header is recovered from a scan: of
+    four documents parsed here, two had a section heading ("RESULTS AND
+    DISCUSSION") read as the title, and all four had a byline carrying
+    affiliation digits and newlines that no citation key can be built from.
 
-    The title and byline the parse read off the document win wherever they are
-    not empty: those were read from this article, while the DOI behind the
-    record is best-effort.
+    A disagreement between the two titles is logged rather than resolved. It
+    means either that the header was misread — the common case — or that the
+    DOI itself belongs to something else, such as a paper in the bibliography,
+    which no comparison here can tell apart. The stored DOI is what a curator
+    checks it against.
+
+    Journal, volume, pages and year are stored empty when there is no record,
+    since the columns are not nullable and a PDF carries none of them.
 
     :param meta: The DOI's record, or ``None`` when the document carried no
         DOI, Crossref had no work under it, or the lookup failed.
     """
     abstract, body = split_document(doc.html)
-    if meta is not None and not titles_agree(doc.title, meta.title):
+    if meta is not None and _titles_differ(doc.title, meta.title):
         _log.warning(
-            "DOI %s resolves to %r, which is not the parsed document %r; "
-            "storing the article without its bibliographic data",
+            "DOI %s is registered as %r, while the parse read the title as "
+            "%r; the registered record is the one stored",
             doc.doi,
             meta.title,
             doc.title,
         )
-        meta = None
     meta = meta or ArticleMeta()
     return Reference(
         doi=doc.doi,
-        authors=doc.byline or meta.authors,
-        title=doc.title or meta.title,
+        authors=meta.authors or doc.byline,
+        title=meta.title or doc.title,
         journal=meta.journal,
         volume=meta.volume,
         number=meta.number,
@@ -203,6 +190,20 @@ def reference_from(
         body=body,
         body_format=BodyFormat.html,
     )
+
+
+def _titles_differ(ocr_title: str, record_title: str) -> bool:
+    """Whether the two titles are far enough apart to be worth logging.
+
+    Not a decision about which to keep — only a filter, so that OCR dropping a
+    diacritic or a subtitle's punctuation does not log on every import.
+    """
+    if not ocr_title or not record_title:
+        return False
+    ratio = SequenceMatcher(
+        None, ocr_title.casefold(), record_title.casefold()
+    ).ratio()
+    return ratio < _TITLE_AGREEMENT
 
 
 def doi_metadata(doi: str | None) -> ArticleMeta | None:

@@ -237,8 +237,8 @@ class TestAParsedDocument:
             "1-9",
             2019,
         )
-        # The parse read this document's own byline; the record's is a fallback.
-        assert ref.authors == "Doe, J."
+        # The registered byline, not the one the parse read off the page.
+        assert ref.authors == "Roe, R."
 
     def test_the_article_joins_the_project_queue(self, queued, db, monkeypatch):
         assert _run(monkeypatch, _FakeOcr(), _document())

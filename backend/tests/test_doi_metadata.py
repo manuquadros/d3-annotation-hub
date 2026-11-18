@@ -76,6 +76,41 @@ class TestFetchMetadataFromDoi:
         assert meta is not None
         assert cse_citation(meta.authors, meta.year) == "Sakamoto & Iino 2018"
 
+    def test_markup_in_a_title_is_stripped_to_plain_text(self, crossref):
+        """A real record: the species name arrives italicised."""
+        crossref(
+            _respond(
+                payload={
+                    "message": {
+                        "title": [
+                            "Ketol-Acid Reductoisomerase from "
+                            "<i>Corynebacterium glutamicum</i>"
+                        ],
+                        "container-title": ["J. <scp>Agric</scp>. Food Chem."],
+                    }
+                }
+            )
+        )
+
+        meta = fetch.fetch_metadata_from_doi("10.1021/acs.jafc.9b03262")
+
+        assert meta is not None
+        assert meta.title == (
+            "Ketol-Acid Reductoisomerase from Corynebacterium glutamicum"
+        )
+        assert meta.journal == "J. Agric. Food Chem."
+
+    def test_an_escaped_character_survives_the_stripping(self, crossref):
+        """A literal "<" reaches Crossref escaped and must not eat the rest."""
+        crossref(
+            _respond(payload={"message": {"title": ["Growth at T &lt; 4 K"]}})
+        )
+
+        meta = fetch.fetch_metadata_from_doi("10.1/x")
+
+        assert meta is not None
+        assert meta.title == "Growth at T < 4 K"
+
     def test_an_organisation_contributor_keeps_its_name(self, crossref):
         crossref(
             _respond(
@@ -171,43 +206,42 @@ class TestReferenceFrom:
 
         assert ref.authors == "Sakamoto, Mitsuo"
 
-    def test_the_parsed_title_wins_over_the_records(self):
-        """The header was read off this document; the DOI is best-effort."""
+    def test_a_section_heading_read_as_the_title_is_replaced(self):
+        """The defect this precedence exists for: two of four PDFs did this."""
         ref = pdf_worker.reference_from(
-            _document(f"{_TITLE} (accepted manuscript)"), _META
+            _document("RESULTS AND DISCUSSION"), _META
         )
 
-        assert ref.title == f"{_TITLE} (accepted manuscript)"
+        assert ref.title == _TITLE
 
-    def test_a_record_for_another_article_is_discarded(self):
-        """A DOI picked out of the bibliography resolves to the wrong paper."""
+    def test_a_disagreement_over_the_title_is_logged(self, caplog):
+        with caplog.at_level("WARNING"):
+            pdf_worker.reference_from(_document("Materials and methods"), _META)
+
+        assert "Materials and methods" in caplog.text
+        assert "10.1/xyz" in caplog.text
+
+    def test_wording_the_parse_lost_is_not_logged_as_a_disagreement(
+        self, caplog
+    ):
+        """OCR dropping punctuation must not log on every import."""
+        with caplog.at_level("WARNING"):
+            pdf_worker.reference_from(_document(_TITLE.replace(".", "")), _META)
+
+        assert caplog.text == ""
+
+    def test_the_parsed_header_fills_what_the_record_leaves_empty(self):
         ref = pdf_worker.reference_from(
-            _document("Nanometre-scale thermometry in a living cell"), _META
+            _document(_TITLE), ArticleMeta(journal="IJSB", year=2018)
         )
 
-        assert (ref.journal, ref.year, ref.authors) == ("", 0, "")
+        assert (ref.title, ref.authors) == (_TITLE, "")
 
     def test_a_document_with_no_record_keeps_its_columns_empty(self):
         ref = pdf_worker.reference_from(_document(_TITLE), None)
 
         assert (ref.journal, ref.volume, ref.pages, ref.year) == ("", "", "", 0)
-
-
-class TestTitlesAgree:
-    def test_ocr_noise_does_not_break_the_match(self):
-        assert pdf_worker.titles_agree(
-            "Lawsonibacter asaccharolyticus gen. nov, sp. nov",
-            "Lawsonibacter asaccharolyticus gen. nov., sp. nov.",
-        )
-
-    def test_case_alone_is_not_a_disagreement(self):
-        assert pdf_worker.titles_agree(_TITLE, _TITLE.upper())
-
-    def test_another_article_disagrees(self):
-        assert not pdf_worker.titles_agree(_TITLE, "A study of enzyme kinetics")
-
-    def test_an_unreadable_header_cannot_contradict_the_record(self):
-        assert pdf_worker.titles_agree("", _TITLE)
+        assert ref.title == _TITLE
 
 
 class TestDoiMetadata:

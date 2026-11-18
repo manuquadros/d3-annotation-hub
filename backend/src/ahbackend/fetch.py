@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html.parser import HTMLParser
 from urllib.parse import quote
 
 import httpx
@@ -50,6 +51,38 @@ def fetch_reference_from_ncbi(pubmed_id: int) -> Reference | None:
         abstract=record.abstract,
         body=record.body,
     )
+
+
+class _PlainText(HTMLParser):
+    """Collect the text of a Crossref field, dropping the markup it carries.
+
+    Crossref stores titles as the publisher filed them, so a species name
+    arrives as ``<i>Corynebacterium glutamicum</i>`` and a formula as
+    ``H<sub>2</sub>O``. The fields this fills are read as plain text — a queue
+    label, an article heading — where the tags would show verbatim.
+
+    ``HTMLParser`` rather than a regular expression because it resolves
+    character references in the same pass and cannot mistake a literal ``<``
+    in a title for the start of a tag.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self._parts.append(data)
+
+    def text(self) -> str:
+        self.close()
+        return "".join(self._parts).strip()
+
+
+def _plain(markup: str) -> str:
+    """Render one Crossref field as the plain text the database stores."""
+    parser = _PlainText()
+    parser.feed(markup)
+    return parser.text()
 
 
 class _CrossrefDate(BaseModel):
@@ -148,10 +181,10 @@ def fetch_metadata_from_doi(doi: str) -> ArticleMeta | None:
         )
     work = _CrossrefWork.model_validate(payload["message"])
     return ArticleMeta(
-        title=work.title[0].strip() if work.title else "",
+        title=_plain(work.title[0]) if work.title else "",
         authors=work.byline(),
         journal=(
-            work.container_title[0].strip() if work.container_title else ""
+            _plain(work.container_title[0]) if work.container_title else ""
         ),
         volume=work.volume,
         number=work.issue or None,

@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Figures from an imported PDF appear in the article, loaded as separate images so the article text itself stays small; they are visible only to members of a project the PDF was uploaded to.
-- A PDF uploaded to a project is parsed in the background and joins the annotation queue as soon as it is ready, without waiting for the rest of the batch. Its title, authors and DOI come from the document; journal, volume, pages and year come from the DOI, and stay blank when it is missing or registered to another article.
+- A PDF uploaded to a project is parsed in the background and joins the annotation queue as soon as it is ready, without waiting for the rest of the batch.
+- An imported PDF's title, authors, journal, volume, pages and year come from the record registered for its DOI; what the parse read off the page is used only where that record is silent, and every field stays blank when there is no DOI or no record for it.
 - An article with no author or year to build a citation key from is now listed in the annotation queue under its title, instead of as "0".
 - Project managers can upload PDFs to a project. Files are accepted and queued for background parsing straight away; uploading the same PDF twice does not parse it twice, one another project already had parsed joins this project's queue at once, and one whose parse failed is retried by uploading it again.
 - Project managers get an Import PDFs page, which uploads a batch and then tracks it: a progress bar over the batch, each PDF shown as queued, parsing, finished with a link into the annotation queue, or failed with the reason. Closing the page or navigating away does not interrupt parsing, and reopening it picks the batch back up.
