@@ -286,8 +286,11 @@ def handle_parse_error(
         # apart. An outage ends on its own, so it is retried without a cap; a
         # page that never finishes generating does not, and the next lease
         # re-parses the document only to wait out the same budget on the same
-        # page, so it belongs with the capped retries below.
-        if not isinstance(exc.__cause__, httpx.TimeoutException):
+        # page, so it belongs with the capped retries below. Only
+        # ``ReadTimeout`` means that: ``ConnectTimeout``, ``WriteTimeout`` and
+        # ``PoolTimeout`` are also ``TimeoutException`` subclasses but mean
+        # the host was unreachable, which is an outage.
+        if not isinstance(exc.__cause__, httpx.ReadTimeout):
             if attempts > 1:
                 # A restarted vLLM leaves the pooled sockets dead and the
                 # cached context window stale. A reconnect that fails in turn

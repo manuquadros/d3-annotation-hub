@@ -306,6 +306,46 @@ class TestRetryClassification:
         # reach the import page with no reason on it at all.
         assert job.error == pdf_worker._OCR_TIMEOUT_ERROR
 
+    def test_only_a_read_timeout_is_capped_not_a_connect_timeout(
+        self, db, make_project, staging, monkeypatch
+    ):
+        """``ConnectTimeout`` means the host is unreachable, not a page stuck
+        mid-read: it is a ``TimeoutException`` subclass like ``ReadTimeout``,
+        but only ``ReadTimeout`` means a page outlived its budget.
+
+        The read timeout's job is run to its terminal ``failed`` state first
+        so it leaves the pending pool, then the connect timeout's job is the
+        only one ``lease_next_pdf_job`` can pick (it claims the oldest
+        pending job, and a job this loop keeps requeuing without a cap would
+        otherwise starve any job enqueued after it). A fix that only touched
+        one side of the classification — capping neither, or capping both —
+        fails one of the two blocks below.
+        """
+        read_project = make_project()
+        operations.enqueue_pdf_job(_SHA, "/staged/a.pdf", read_project)
+        ocr = _FakeOcr()
+        read_timeout = _ocr_unavailable(httpx.ReadTimeout("read timed out"))
+        assert not _run(monkeypatch, ocr, read_timeout)
+        assert _run(monkeypatch, ocr, read_timeout)
+        read_job = _job(read_project)
+        assert read_job.status is PdfIngestStatus.failed
+        assert read_job.attempts == 2
+        assert read_job.error == pdf_worker._OCR_TIMEOUT_ERROR
+
+        connect_sha = "sha-of-a-second-pdf"
+        (staging / f"{connect_sha}.pdf").write_bytes(b"%PDF-1.7\n")
+        connect_project = make_project()
+        operations.enqueue_pdf_job(
+            connect_sha, "/staged/b.pdf", connect_project
+        )
+        connect_timeout = _ocr_unavailable(httpx.ConnectTimeout("timed out"))
+        for _ in range(4):
+            assert not _run(monkeypatch, ocr, connect_timeout)
+        connect_job = _job(connect_project)
+        assert connect_job.status is PdfIngestStatus.pending
+        assert connect_job.attempts == 4
+        assert connect_job.error != pdf_worker._OCR_TIMEOUT_ERROR
+
     def test_a_persistent_outage_rebuilds_the_connection_pool(
         self, queued, monkeypatch
     ):
