@@ -37,6 +37,7 @@
             "items": {
               "type": "string"
             },
+            "maxItems": 100,
             "title": "Identifiers",
             "type": "array"
           }

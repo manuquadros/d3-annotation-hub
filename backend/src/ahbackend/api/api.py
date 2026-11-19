@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated, Literal, Protocol, runtime_checkable
 
+from apiadapters.ncbi import NCBIAdapter
 from d3textdb import DuplicateCurieError, OntologyInUseError
 from d3textdb.owl import (
     MAX_PEEK_BYTES,
@@ -45,7 +46,7 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from starlette.datastructures import Headers
@@ -1597,8 +1598,14 @@ def unassign_ontology(
     remove_ontology_from_project(project_id, ontology_id)
 
 
+#: A batch above this size serialises into 2+ NCBI round-trips per id under
+#: one threadpool worker; 100 keeps a single import well short of starving
+#: Starlette's shared sync threadpool.
+_MAX_IDENTIFIERS_PER_BATCH = 100
+
+
 class AddReferencesRequest(BaseModel):
-    identifiers: list[str]
+    identifiers: list[str] = Field(max_length=_MAX_IDENTIFIERS_PER_BATCH)
 
 
 class AddReferencesResponse(BaseModel):
@@ -1652,6 +1659,10 @@ def add_references(
     imported = 0
     already_in_project = 0
     not_found: list[str] = []
+    # One adapter (one httpx.Client) for the whole batch, so its connection
+    # pool and rate-limiter state span every identifier instead of resetting
+    # per call.
+    ncbi_adapter = NCBIAdapter()
 
     for identifier in body.identifiers:
         identifier = identifier.strip()
@@ -1669,7 +1680,7 @@ def add_references(
             ref = get_reference_by_pubmed_id(pubmed_id)
 
         if ref is None and pubmed_id is not None:
-            fetched = fetch_reference_from_ncbi(pubmed_id)
+            fetched = fetch_reference_from_ncbi(pubmed_id, ncbi_adapter)
             if fetched is not None:
                 ref_id = store_reference(fetched)
                 add_reference_to_project(project_id, ref_id)

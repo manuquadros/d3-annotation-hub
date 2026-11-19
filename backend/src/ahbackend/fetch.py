@@ -19,13 +19,21 @@ _CROSSREF_WORK_URL = "https://api.crossref.org/works/{doi}"
 _CROSSREF_TIMEOUT = 10.0
 
 
-def fetch_reference_from_ncbi(pubmed_id: int) -> Reference | None:
+def fetch_reference_from_ncbi(
+    pubmed_id: int, adapter: NCBIAdapter | None = None
+) -> Reference | None:
     """Fetch a full Reference from PubMed Central for the given PubMed ID.
 
     Returns None if the article has no PMC record.
-    Raises httpx.HTTPError on network failure.
+
+    :param adapter: Reused across a batch of calls so its ``httpx.Client``
+        connection pool and rate-limiter state span the whole batch instead
+        of resetting per identifier. A fresh one is built when omitted, for
+        standalone callers.
+    :raises httpx.HTTPError: The request failed.
     """
-    adapter = NCBIAdapter()
+    if adapter is None:
+        adapter = NCBIAdapter()
 
     ids = adapter.article_ids(str(pubmed_id))
     pmc_str = ids.get("pmc") or ids.get("PMC")
