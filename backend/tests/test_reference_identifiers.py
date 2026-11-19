@@ -10,7 +10,7 @@ the same round trip over all three identity shapes. Shared ``db``/``client``/
 from datetime import UTC, datetime
 
 import pytest
-from d3textdb.schema import AnnotationSnapshot, Reference
+from d3textdb.schema import AnnotationSnapshot, AnnotationState, Reference
 from d3textdb.schema import User as DbUser
 from sqlmodel import Session, select
 
@@ -18,6 +18,7 @@ _EMAIL = "annotator@identifier-test.example"
 _PASSWORD = "identifier-secret"
 _PMID = 31009001
 _DOI = "10.1234/pdf-sourced"
+_FOREIGN_PMID = 41009001
 _ENTITY = "TEST:enzyme"
 
 _IDENTITIES = {
@@ -256,3 +257,69 @@ def test_uncompleting_a_reference_of_another_project_deletes_nothing(
     assert r.status_code == 204, r.text
     with Session(db.engine) as session:
         assert len(session.exec(select(AnnotationSnapshot)).all()) == 1
+
+
+def test_saving_with_a_crossed_identifier_probe_is_not_found(queued, db):
+    """A probe naming its own reference_id but a foreign pubmed_id.
+
+    ``resolve_stored_reference`` must resolve pubmed_id before reference_id,
+    the same order ``store_reference`` uses to pick its upsert conflict
+    target. A reference_id-first guard would pass this probe on the caller's
+    own row while the store upserts onto the foreign one — vetting one row
+    and writing another.
+    """
+    client, project_id, own_reference_id, auth = queued
+
+    foreign_project_id = db.create_project(
+        "Foreign Project", required_annotators=1
+    )
+    foreign_reference_id = db.store_reference(
+        Reference(
+            authors="Roe J",
+            title="Foreign article",
+            journal="Foreign Journal",
+            volume="1",
+            pages="1-10",
+            year=2024,
+            abstract="Foreign abstract.",
+            pubmed_id=_FOREIGN_PMID,
+        )
+    )
+    db.add_reference_to_project(foreign_project_id, foreign_reference_id)
+
+    identifier = _queued_identifier(client, project_id, auth)
+    annotation = client.get(
+        f"/reference/?ref_identifier={identifier}&project_id={project_id}",
+        headers=auth,
+    ).json()
+    annotation["reference"]["reference_id"] = own_reference_id
+    annotation["reference"]["pubmed_id"] = _FOREIGN_PMID
+    annotation["entities"] = [
+        {
+            "entity_id": _ENTITY,
+            "preferred_name": "Xylanase",
+            "kind": "Enzyme",
+            "confirmed": True,
+        }
+    ]
+    annotation["pointers"] = [
+        {
+            "reference_id": own_reference_id,
+            "entity_id": _ENTITY,
+            "offset": 6,
+            "length": 8,
+        }
+    ]
+
+    r = client.post("/save/", json=annotation, headers=auth)
+    assert r.status_code == 404, r.text
+
+    with Session(db.engine) as session:
+        assert (
+            session.exec(
+                select(AnnotationState).where(
+                    AnnotationState.reference_id == foreign_reference_id
+                )
+            ).all()
+            == []
+        )
