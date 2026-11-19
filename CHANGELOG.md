@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The database location can now be set in `config.toml` (`[database]` table), so a deployment can keep it outside the application directory and survive a redeploy. Unset, it stays where it has always been.
 - Figures from an imported PDF appear in the article, loaded as separate images so the article text itself stays small; they are visible only to members of a project the PDF was uploaded to.
 - A PDF uploaded to a project is parsed in the background and joins the annotation queue as soon as it is ready, without waiting for the rest of the batch.
 - An imported PDF's title, authors, journal, volume, pages and year come from the record registered for its DOI; what the parse read off the page is used only where that record is silent, and every field stays blank when there is no DOI or no record for it.

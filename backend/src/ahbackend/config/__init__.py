@@ -57,6 +57,15 @@ with pathlib.Path("config.toml").open(mode="r") as cfg:
     # Optional at import because the API and the test suite load this module
     # with no OCR server in reach; the worker refuses to start without it.
     VLLM_URL: str | None = config.value.get("pdf_import", {}).get("vllm_url")
+    # Overrides where the annotation database lives on disk. Left unset,
+    # ahbackend.db._annodb falls back to its historical in-package path, so
+    # existing installs keep working unchanged.
+    _db_path = config.value.get("database", {}).get("path")
+    DB_PATH: pathlib.Path | None = (
+        pathlib.Path(_db_path).expanduser().resolve()
+        if _db_path is not None
+        else None
+    )
 
 if PK_PATH is None:
     raise RuntimeError(

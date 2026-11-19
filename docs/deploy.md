@@ -185,6 +185,9 @@ cookie_secure = true
 vllm_url = "http://gpu-host:8000/v1"
 staging_dir = "/var/lib/annotationhub/pdf_staging"
 asset_dir = "/var/lib/annotationhub/pdf_assets"
+
+[database]
+path = "/var/lib/annotationhub/annotation-hub.db"
 EOF
 ```
 
@@ -278,12 +281,11 @@ Watch the free space on whichever filesystem holds the two directories.
 ## 8. Create the database
 
 The repository carries no database file — `.gitignore` excludes `*.db`, so a
-fresh clone has none. The backend resolves it at import time, hardcoded to the
-package directory:
-
-```python
-db_path = Path(__file__).parent / "database.db"
-```
+fresh clone has none. The backend resolves the path from the `[database]`
+table in `config.toml` (step 7); with no `path` set there it falls back to the
+package directory. Set `path` to an absolute location outside
+`/opt/annotationhub/app`, as in the example config above, so re-cloning or
+removing the directory to reinstall never touches it.
 
 Starting the service without that file does not fail: SQLModel creates the
 schema on connect, and you get a working application with no users and no
@@ -293,9 +295,12 @@ articles, which nobody can log in to. Create it first.
 give it and creates one superuser, prompting for the password twice:
 
 ```bash
+sudo mkdir -p /var/lib/annotationhub
+sudo chown annotationhub: /var/lib/annotationhub
+
 sudo -i -u annotationhub pdm run --project /opt/annotationhub/app/backend \
     python /opt/annotationhub/app/d3textdb/scripts/init_db.py \
-    /opt/annotationhub/app/backend/src/ahbackend/db/database.db \
+    /var/lib/annotationhub/annotation-hub.db \
     --admin-email you@example.com
 ```
 
@@ -304,33 +309,16 @@ dependency of the backend, so that environment already has the script's
 imports. The `d3textdb/` directory is a separate project with its own lockfile
 and is not installed on the server.
 
-The output path must be exactly that one — the hardcoded path above is the
-only place the backend looks.
+The output path must match `[database].path` in `config.toml` exactly — that
+setting is the only place the backend looks.
 
 That superuser can then create projects and further users through the Admin
 panel. To carry over an existing corpus instead, pass a TinyDB JSON file as a
 second positional argument and `init_db.py` imports its references.
 
-**The database lives inside the installed package.** `git pull` leaves it
-alone, because it is ignored rather than tracked — but re-cloning into
-`/opt/annotationhub/app`, or removing the directory to reinstall, deletes all
-annotation data with it. Take a copy before any such step:
-
-```bash
-sudo -u annotationhub cp \
-    /opt/annotationhub/app/backend/src/ahbackend/db/database.db \
-    /opt/annotationhub/database-$(date +%F).db
-```
-
-Stop the backend before taking that copy. The database runs in WAL mode, so a
-running service keeps committed data in a `database.db-wal` file beside it;
-SQLite folds that file back into the database when the last connection closes,
-which `systemctl stop ah-backend` brings about.
-
 **Keep the database on local disk.** WAL coordinates the worker processes
 through shared memory and is not reliable on NFS or other network storage, so
-moving the package directory onto a network mount would break concurrent
-access.
+pointing `[database].path` at a network mount would break concurrent access.
 
 ---
 
