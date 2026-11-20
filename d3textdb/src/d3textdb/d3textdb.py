@@ -1291,8 +1291,12 @@ class D3TextDB:
         Upserts by pubmed_id when set, else by doi when set, else by
         reference_id when the caller already holds one, else plain insert. A
         new row's reference_id is left to the DB; existing rows are matched on
-        whichever identifier the reference carries and left otherwise
-        unchanged.
+        whichever identifier the reference carries and have every bibliographic
+        column refreshed, since a later parse's DOI-resolved metadata is more
+        authoritative than an earlier one's OCR guess. ``body``, ``abstract``
+        and ``body_format`` are the exception: OCR is non-deterministic, so a
+        re-parsed body would shift every offset an existing ``Pointer`` into
+        it already carries, and are left unchanged.
         """
         data = reference.model_dump(exclude={"reference_id"}, exclude_none=True)
 
@@ -1311,12 +1315,17 @@ class D3TextDB:
 
         with Session(self.engine) as session:
             if conflict_target:
+                updates = {
+                    k: v
+                    for k, v in data.items()
+                    if k not in ("body", "abstract", "body_format")
+                }
                 stmt = (
                     insert(Reference)
                     .values(data)
                     .on_conflict_do_update(
                         index_elements=conflict_target,
-                        set_={conflict_target[0]: data[conflict_target[0]]},
+                        set_=updates,
                     )
                     .returning(col(Reference.reference_id))
                 )

@@ -373,6 +373,58 @@ def test_store_annotation_with_existing_reference_id() -> None:
     assert fromdb.relations[0].predicate == "HasEnzyme"
 
 
+def test_store_reference_refreshes_metadata_but_keeps_body_on_conflict() -> (
+    None
+):
+    """A second store under the same DOI updates bibliographic fields.
+
+    Regression: the upsert used to set only the conflict column itself,
+    leaving every other column — including a wrong title from an earlier,
+    metadata-less parse — permanently stuck. ``body``/``abstract`` stay put
+    because OCR is non-deterministic: overwriting them would shift the
+    offsets of any ``Pointer`` already stored against the old text.
+    """
+    db = D3TextDB()
+    first = Reference(
+        doi="10.1/refreshed",
+        authors="",
+        title="RESULTS AND DISCUSSION",
+        journal="",
+        volume="",
+        pages="",
+        year=0,
+        abstract="original abstract",
+        body="<p>original body</p>",
+        body_format=BodyFormat.html,
+    )
+    reference_id = db.store_reference(first)
+
+    second = Reference(
+        doi="10.1/refreshed",
+        authors="Doe, Jane",
+        title="The Real Title",
+        journal="J. Real",
+        volume="3",
+        pages="1-2",
+        year=2020,
+        abstract="re-parsed abstract",
+        body="<p>re-parsed body</p>",
+        body_format=BodyFormat.html,
+    )
+    same_id = db.store_reference(second)
+
+    assert same_id == reference_id
+    with Session(db.engine) as session:
+        stored = session.get(Reference, reference_id)
+    assert (stored.title, stored.authors, stored.journal) == (
+        "The Real Title",
+        "Doe, Jane",
+        "J. Real",
+    )
+    assert stored.abstract == "original abstract"
+    assert stored.body == "<p>original body</p>"
+
+
 def test_update_entity_curie_with_snapshot_pointers() -> None:
     """Rename an entity referenced by a completed annotation's snapshot.
 

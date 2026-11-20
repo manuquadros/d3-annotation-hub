@@ -73,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An article identified by a DOI alone, or by no identifier at all, can now be opened from the annotation queue, annotated and saved. Previously the queue listed it but opening it answered "not found", and re-saving detached the annotation. Links by PubMed ID keep working.
 - Renaming a CURIE to one already in use returns a 409 instead of a server error (curation and admin).
 - A PDF's author list in the annotation queue no longer glues the paper's affiliation-superscript digits onto the name or reverses given/family name order when no DOI record supplies the authors.
+- A PDF that is re-parsed after its DOI record becomes available now updates the stored title, authors, journal, volume, number, pages and year, instead of leaving an earlier, metadata-less parse's guesses (such as a section heading read as the title) stuck in the annotation queue.
 - Renaming a CURIE to an empty/whitespace value is rejected (422).
 - In the admin panel, a proposed entity's Accept/Reject buttons are disabled while its CURIE rename is in flight.
 - Renaming an entity's CURIE preserves SQLite foreign-key enforcement.
