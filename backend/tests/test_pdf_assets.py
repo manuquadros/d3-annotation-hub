@@ -325,3 +325,28 @@ class TestRemovingTheArticle:
 
         assert r.status_code == 204, r.text
         assert queries.get_project_reference_ids(project_id) == set()
+
+    def test_a_manager_of_an_unrelated_project_cannot_delete_it(
+        self, db, client, make_user, make_project, imported
+    ):
+        """Reference ids are small integers, so a manager of a project that
+        never held one could otherwise guess it and trigger the deletion
+        side effect for a document their own project never had."""
+        _, staging, assets = imported
+        holder = make_project("Holder")
+        reference_id = _parse_into(db, holder)
+        outsider_project = make_project("Unrelated")
+        outsider_auth = make_user(*_OUTSIDER)
+        db.add_project_member(
+            outsider_project, db.get_user(_OUTSIDER[0]).user_id, "manager"
+        )
+
+        r = client.delete(
+            f"/projects/{outsider_project}/references/{reference_id}",
+            headers=outsider_auth,
+        )
+
+        assert r.status_code == 404, r.text
+        assert queries.get_project_reference_ids(holder) == {reference_id}
+        assert (staging / f"{_SHA}.pdf").exists()
+        assert (assets / _SHA / "001.png").exists()

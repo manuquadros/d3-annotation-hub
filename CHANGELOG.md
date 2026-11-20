@@ -111,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing a password now enforces a policy: the new password must be at least 8 characters, differ from the current one, and stay within bcrypt's 72-byte limit (so a long password can't be silently truncated).
 - Upgraded the backend dependencies; `nltk` moved to 3.10.0+, fixing a path traversal in `FramenetCorpusReader` (CVE-2026-12074), a DNS-rebinding SSRF bypass (CVE-2026-12075), and a quadratic ReDoS (CVE-2026-12061). None of the affected readers are reachable from the API surface, so this is hardening, not a live exposure.
 - Refreshed the `apiadapters` lock from `nltk` 3.9.4 to 3.10.3, clearing advisories including a critical JVM argument-injection bypass in the Stanford wrappers (CVE-2026-79675). Only a standalone install from that lock was exposed, and its one `nltk` entry point, `RegexpTokenizer`, reaches no Java wrapper — nor the unfixed CVE-2026-81726.
+- Removing a reference from a project now requires that the project actually held it (404 otherwise). A project manager could previously delete another project's imported PDF and its figures by guessing that project's reference id.
 
 ## [0.1.3] - 2026-05-13
 

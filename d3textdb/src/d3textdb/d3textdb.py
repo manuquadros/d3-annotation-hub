@@ -1806,14 +1806,26 @@ class D3TextDB:
             caller must now delete, or ``None`` when something still holds
             them — which includes every reference that came from PubMed
             rather than from a PDF.
+        :raises ValueError: if ``project_id`` never held ``reference_id`` —
+            including a pair that never existed as a link — so a caller
+            cannot use a reference id from outside its own project to trigger
+            file deletion for a reference it never held.
         """
         with Session(self.engine) as session:
-            session.execute(
+            # ``session.connection().execute`` (Core), not ``session.execute``
+            # (ORM): the latter types a bare ``Delete`` as ``Result[Any]``,
+            # which has no ``rowcount``.
+            result = session.connection().execute(
                 sa_delete(ProjectReference).where(
                     (col(ProjectReference.project_id) == project_id)
                     & (col(ProjectReference.reference_id) == reference_id)
                 )
             )
+            if result.rowcount == 0:
+                raise ValueError(
+                    f"project {project_id} does not hold reference "
+                    f"{reference_id}"
+                )
             job = session.scalar(
                 select(PdfIngestJob).where(
                     col(PdfIngestJob.reference_id) == reference_id

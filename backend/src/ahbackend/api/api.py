@@ -1993,7 +1993,12 @@ def remove_reference(
     figure crops. Both are deleted once no project holds the article any
     more, since nothing can ever reach them again.
     """
-    orphaned = remove_reference_from_project(project_id, reference_id)
+    try:
+        orphaned = remove_reference_from_project(project_id, reference_id)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=404, detail="Reference not found"
+        ) from e
     if orphaned is not None:
         _delete_pdf_files(orphaned)
 
