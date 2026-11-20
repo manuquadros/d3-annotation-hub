@@ -3352,24 +3352,33 @@ class D3TextDB:
             return len(spent), len(requeued)
 
     def pdf_job_project_ids(self, pdf_sha256: str) -> list[int]:
-        """Return the projects subscribed to the job for this PDF.
+        """Return the projects that may see what this PDF's parse produced.
 
-        The subscribers are who may see what the parse produced, so this is
-        what an asset carved out of that PDF is gated on: the asset's URL
-        names the hash and nothing else, and a Reference is shared across
-        every project that asked for the same file.
+        Two ways in: subscribed via ``PdfJobProject`` (uploaded/queued the
+        PDF directly), or holding a ``ProjectReference`` to the Reference the
+        parse produced (added the same article by DOI/PubMed after the fact).
+        Either lets a project read the article body, so both let it read the
+        figures the body cites.
         """
         with Session(self.engine) as session:
-            return list(
-                session.scalars(
-                    select(col(PdfJobProject.project_id))
-                    .join(
-                        PdfIngestJob,
-                        col(PdfIngestJob.job_id) == PdfJobProject.job_id,
-                    )
-                    .where(col(PdfIngestJob.pdf_sha256) == pdf_sha256)
-                ).all()
+            subscribed = (
+                select(col(PdfJobProject.project_id))
+                .join(
+                    PdfIngestJob,
+                    col(PdfIngestJob.job_id) == PdfJobProject.job_id,
+                )
+                .where(col(PdfIngestJob.pdf_sha256) == pdf_sha256)
             )
+            via_reference = (
+                select(col(ProjectReference.project_id))
+                .join(
+                    PdfIngestJob,
+                    col(PdfIngestJob.reference_id)
+                    == ProjectReference.reference_id,
+                )
+                .where(col(PdfIngestJob.pdf_sha256) == pdf_sha256)
+            )
+            return list(session.scalars(subscribed.union(via_reference)).all())
 
     def list_pdf_jobs_for_project(
         self, project_id: int

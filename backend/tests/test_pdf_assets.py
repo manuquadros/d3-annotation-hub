@@ -153,6 +153,25 @@ class TestServingACrop:
     ):
         assert anon_client.get(f"/pdf-assets/{_SHA}/001.png").status_code == 401
 
+    def test_a_project_that_added_the_article_by_doi_sees_its_figures(
+        self, db, client, make_user, make_project, assets
+    ):
+        """DOI-only join, no PdfJobProject row: reading the body still lets
+        the same project read the figures that body cites."""
+        uploader = make_project("Uploader")
+        reference_id = _parse_into(db, uploader)
+        member_auth = make_user(*_MEMBER)
+        doi_project = make_project("ByDoi")
+        db.add_project_member(
+            doi_project, db.get_user(_MEMBER[0]).user_id, "annotator"
+        )
+        operations.add_reference_to_project(doi_project, reference_id)
+
+        r = client.get(f"/pdf-assets/{_SHA}/001.png", headers=member_auth)
+
+        assert r.status_code == 200, r.text
+        assert r.content == _PNG
+
     def test_a_crop_is_cacheable_by_the_reader_but_not_by_a_shared_cache(
         self, subscribed, client
     ):
