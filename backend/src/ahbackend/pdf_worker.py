@@ -7,6 +7,7 @@ copies would contend for the one GPU.
 
 import contextlib
 import logging
+import re
 import shutil
 import time
 from difflib import SequenceMatcher
@@ -142,6 +143,29 @@ def split_document(html: str) -> tuple[str | None, str]:
     return abstract or None, body
 
 
+_TRAILING_AFFILIATION_MARK = re.compile(r"[\d\s]*\*?$")
+
+
+def _normalize_byline(byline: str) -> str:
+    """Reshape manuscribe's raw byline into ``cse_citation``'s expected form.
+
+    manuscribe emits "GivenName LastName" entries separated by ``;``, each
+    with the paper's affiliation-superscript digits — and sometimes a
+    corresponding-author ``*`` — glued directly onto the name (e.g.
+    ``"Nianyang Wu1; \\n  Dongqin Jian1"``). ``cse_citation``
+    (``ahbackend.utils``) expects "LastName, GivenName" entries with nothing
+    else attached, the shape a DOI record's author list already has.
+    """
+    entries = []
+    for raw in byline.split(";"):
+        name = _TRAILING_AFFILIATION_MARK.sub("", raw.strip()).strip()
+        if not name:
+            continue
+        given, _, last = name.rpartition(" ")
+        entries.append(f"{last}, {given}" if given else last)
+    return "; ".join(entries)
+
+
 def reference_from(
     doc: ParsedDocument, meta: ArticleMeta | None = None
 ) -> Reference:
@@ -153,7 +177,8 @@ def reference_from(
     is filed by the publisher while the header is recovered from a scan: of
     four documents parsed here, two had a section heading ("RESULTS AND
     DISCUSSION") read as the title, and all four had a byline carrying
-    affiliation digits and newlines that no citation key can be built from.
+    affiliation digits and newlines that no citation key can be built from —
+    the fallback byline is reshaped by ``_normalize_byline`` for that reason.
 
     A disagreement between the two titles is logged rather than resolved. It
     means either that the header was misread — the common case — or that the
@@ -179,7 +204,7 @@ def reference_from(
     meta = meta or ArticleMeta()
     return Reference(
         doi=doc.doi,
-        authors=meta.authors or doc.byline,
+        authors=meta.authors or _normalize_byline(doc.byline),
         title=meta.title or doc.title,
         journal=meta.journal,
         volume=meta.volume,

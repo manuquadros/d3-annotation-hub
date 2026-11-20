@@ -59,13 +59,13 @@ def _document(
     """
     html = _document_shell(
         title_html="A parsed article",
-        byline_html="Doe, J.",
+        byline_html="Jane Doe1",
         abstract=_abstract_section([abstract] if abstract else []),
         metadata=metadata,
         body=_BODY,
     )
     return ParsedDocument(
-        html=html, title="A parsed article", byline="Doe, J.", doi=doi
+        html=html, title="A parsed article", byline="Jane Doe1", doi=doi
     )
 
 
@@ -156,6 +156,23 @@ def _stored(db, project_id: int) -> Reference:
     return ref
 
 
+def test_normalize_byline_strips_affiliation_marks_and_reorders_names():
+    """Regression for a queue key reading "Nianyang Wu1 et al.".
+
+    manuscribe's raw byline glues affiliation-superscript digits (and a
+    corresponding-author ``*``) onto "GivenName LastName" entries; the queue
+    key needs "LastName, GivenName" with nothing else attached.
+    """
+    byline = (
+        "Nianyang Wu1; \n  Dongqin Jian1; \n  Min Xiang1; \n  Min Chen2; \n  "
+        "Xiaozhong Lan3; \n  Zhihua Liao  1; \n  Xiaoqiang Liu  1*"
+    )
+    assert pdf_worker._normalize_byline(byline) == (
+        "Wu, Nianyang; Jian, Dongqin; Xiang, Min; Chen, Min; Lan, Xiaozhong; "
+        "Liao, Zhihua; Liu, Xiaoqiang"
+    )
+
+
 class TestAParsedDocument:
     def test_the_abstract_is_stored_apart_from_the_body(
         self, queued, db, monkeypatch
@@ -203,7 +220,9 @@ class TestAParsedDocument:
 
         ref = _stored(db, queued)
         assert (ref.journal, ref.volume, ref.pages, ref.year) == ("", "", "", 0)
-        assert ref.authors == "Doe, J."
+        # The raw byline's affiliation digit is stripped and the name
+        # reshaped into cse_citation's "LastName, GivenName" form.
+        assert ref.authors == "Doe, Jane"
         assert ref.title == "A parsed article"
         assert ref.doi == "10.1/xyz"
 
