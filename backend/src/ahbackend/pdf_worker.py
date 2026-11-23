@@ -143,21 +143,26 @@ def split_document(html: str) -> tuple[str | None, str]:
     return abstract or None, body
 
 
-_TRAILING_AFFILIATION_MARK = re.compile(r"[\d\s]*\*?$")
+_BYLINE_ENTRY_SEP = re.compile(r"\s*;\s*|,\s+(?!\d)|\s+and\s+")
+_TRAILING_AFFILIATION_MARK = re.compile(r"[\d,\s]*\*?$")
 
 
 def _normalize_byline(byline: str) -> str:
     """Reshape manuscribe's raw byline into ``cse_citation``'s expected form.
 
-    manuscribe emits "GivenName LastName" entries separated by ``;``, each
-    with the paper's affiliation-superscript digits — and sometimes a
-    corresponding-author ``*`` — glued directly onto the name (e.g.
-    ``"Nianyang Wu1; \\n  Dongqin Jian1"``). ``cse_citation``
+    manuscribe emits "GivenName LastName" entries, each with the paper's
+    affiliation-superscript digits — one or several, comma-joined with no
+    space ("Park1,2") — and sometimes a corresponding-author ``*`` glued
+    directly onto the name. Entries are separated by ``;``, by ``,`` followed
+    by whitespace (an affiliation-list comma never has trailing whitespace,
+    so it is not mistaken for one), or by ``and`` before the last name (e.g.
+    ``"Nianyang Wu1; \\n  Dongqin Jian1"`` or ``"Jin-Young Lee1, Sung-Hyun
+    Park1,2 ... and Seung-Goo Lee1,2*"``). ``cse_citation``
     (``ahbackend.utils``) expects "LastName, GivenName" entries with nothing
     else attached, the shape a DOI record's author list already has.
     """
     entries = []
-    for raw in byline.split(";"):
+    for raw in _BYLINE_ENTRY_SEP.split(byline):
         name = _TRAILING_AFFILIATION_MARK.sub("", raw.strip()).strip()
         if not name:
             continue

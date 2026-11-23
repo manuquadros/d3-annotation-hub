@@ -173,6 +173,24 @@ def test_normalize_byline_strips_affiliation_marks_and_reorders_names():
     )
 
 
+def test_normalize_byline_handles_comma_and_and_separated_names():
+    """Regression for a queue key reading "Jin-Young Lee1 2020".
+
+    A byline separated by ", " rather than ";" carries multi-affiliation
+    markers as a comma-joined digit list with no space ("Park1,2"), which
+    must not be mistaken for the name separator, and ends with "and" before
+    the last author instead of a comma.
+    """
+    byline = (
+        "Jin-Young Lee1, Sung-Hyun Park1,2, So-Hyung Oh1,2, Kil Koang Kwon1, "
+        "Soo-Jin Yeom1,3* and Seung-Goo Lee1,2*"
+    )
+    assert pdf_worker._normalize_byline(byline) == (
+        "Lee, Jin-Young; Park, Sung-Hyun; Oh, So-Hyung; Kwon, Kil Koang; "
+        "Yeom, Soo-Jin; Lee, Seung-Goo"
+    )
+
+
 class TestAParsedDocument:
     def test_the_abstract_is_stored_apart_from_the_body(
         self, queued, db, monkeypatch
