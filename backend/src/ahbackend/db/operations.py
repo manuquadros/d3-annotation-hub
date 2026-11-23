@@ -404,5 +404,5 @@ def requeue_pdf_job(job_id: int, attempt: int) -> bool:
     return annodb.requeue_pdf_job(job_id, attempt)
 
 
-def reclaim_leases(max_attempts: int, error: str) -> tuple[int, int]:
+def reclaim_leases(max_attempts: int, error: str) -> tuple[list[str], int]:
     return annodb.reclaim_leases(max_attempts, error)

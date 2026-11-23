@@ -315,20 +315,55 @@ def warn_if_reclaimed(held: bool, job_id: int) -> None:
         )
 
 
+def _fail_and_clear_crops(
+    job_id: int, pdf_sha256: str, error: str, attempt: int, asset_dir: Path
+) -> bool:
+    """Fail a job for good and remove the figure crops its last attempt wrote.
+
+    Nothing else ever clears ``asset_dir / pdf_sha256`` once a document's
+    last parse attempt is also its terminal failure: only a further attempt
+    at the same hash empties the directory again, via ``asset_sink``, and a
+    job failed for good gets no further attempt. The crops are removed only
+    when ``fail_pdf_job`` reports its write actually landed — ``False``
+    means the lease was reclaimed mid-parse (see ``warn_if_reclaimed``), so
+    whatever the worker that took it over writes into that directory next is
+    not this call's to touch.
+
+    :return: What ``fail_pdf_job`` returned, unchanged, so callers can still
+        feed it to ``warn_if_reclaimed``.
+    """
+    held = fail_pdf_job(job_id, error, attempt)
+    if held:
+        shutil.rmtree(asset_dir / pdf_sha256, ignore_errors=True)
+    return held
+
+
 def handle_parse_error(
-    ocr: OcrModel, job_id: int, attempts: int, exc: ManuscribeError
+    ocr: OcrModel,
+    job_id: int,
+    pdf_sha256: str,
+    attempts: int,
+    exc: ManuscribeError,
+    asset_dir: Path,
 ) -> bool:
     """Fail or requeue a job according to what the parse raised.
 
     :param attempts: Tries the lease has counted, this one included, which is
         also the lease's epoch every transition below is fenced on.
+    :param asset_dir: Root the job's figure crops are written under, to clear
+        them should this end in one of the terminal failures below.
     :return: Whether the job is settled; ``False`` means it went back.
     """
     error = str(exc.__cause__ or exc)
     if isinstance(exc, PdfInputError):
         # Permanent: the same bad bytes fail the same way every time, and a
         # retry only re-burns the GPU on them.
-        warn_if_reclaimed(fail_pdf_job(job_id, error, attempts), job_id)
+        warn_if_reclaimed(
+            _fail_and_clear_crops(
+                job_id, pdf_sha256, error, attempts, asset_dir
+            ),
+            job_id,
+        )
         return True
     if isinstance(exc, OcrUnavailableError):
         # manuscribe reports an outage and a page that outlived the
@@ -347,7 +382,14 @@ def handle_parse_error(
                 # restart: a standing outage, not a blip, so it stops cycling
                 # silently and becomes a failure a manager can see.
                 warn_if_reclaimed(
-                    fail_pdf_job(job_id, _OCR_OUTAGE_ERROR, attempts), job_id
+                    _fail_and_clear_crops(
+                        job_id,
+                        pdf_sha256,
+                        _OCR_OUTAGE_ERROR,
+                        attempts,
+                        asset_dir,
+                    ),
+                    job_id,
                 )
                 return True
             if attempts > 1:
@@ -364,7 +406,12 @@ def handle_parse_error(
     # raises at its boundary: retried, but capped, so a real defect surfaces
     # as a failed job instead of looping.
     if attempts >= _MAX_RETRY_ATTEMPTS:
-        warn_if_reclaimed(fail_pdf_job(job_id, error, attempts), job_id)
+        warn_if_reclaimed(
+            _fail_and_clear_crops(
+                job_id, pdf_sha256, error, attempts, asset_dir
+            ),
+            job_id,
+        )
         return True
     warn_if_reclaimed(requeue_pdf_job(job_id, attempts), job_id)
     return False
@@ -424,7 +471,14 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
     if not source.is_file():
         _log.warning("PDF job %d has no staged file at %s", job_id, source)
         warn_if_reclaimed(
-            fail_pdf_job(job_id, _MISSING_PDF_ERROR, job.attempts), job_id
+            _fail_and_clear_crops(
+                job_id,
+                job.pdf_sha256,
+                _MISSING_PDF_ERROR,
+                job.attempts,
+                asset_dir,
+            ),
+            job_id,
         )
         return True
     started = time.monotonic()
@@ -446,7 +500,9 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
                 reference_id,
             )
     except ManuscribeError as exc:
-        settled = handle_parse_error(ocr, job_id, job.attempts, exc)
+        settled = handle_parse_error(
+            ocr, job_id, job.pdf_sha256, job.attempts, exc, asset_dir
+        )
         # Logged after the disposition, not before it: a job the OCR server
         # was merely unreachable for goes back to the queue and is tried
         # again in seconds, which reads nothing like the same line on a job
@@ -464,7 +520,12 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
         # would wedge the queue behind a worker that restarts straight back
         # into the same document.
         _log.exception("PDF job %d could not be stored", job_id)
-        warn_if_reclaimed(fail_pdf_job(job_id, str(exc), job.attempts), job_id)
+        warn_if_reclaimed(
+            _fail_and_clear_crops(
+                job_id, job.pdf_sha256, str(exc), job.attempts, asset_dir
+            ),
+            job_id,
+        )
     return True
 
 
@@ -481,6 +542,17 @@ def run_forever(ocr: OcrModel, asset_dir: Path) -> None:
             time.sleep(_IDLE_SECONDS)
 
 
+def _clear_reclaimed_crops(pdf_sha256s: list[str], asset_dir: Path) -> None:
+    """Remove the figure crops of every document the start-up reclaim failed.
+
+    An outstanding lease at start-up is by construction held by nobody (see
+    ``D3TextDB.reclaim_leases``), so unlike the per-job terminal-failure
+    path, there is no other worker's in-progress write here to race against.
+    """
+    for pdf_sha256 in pdf_sha256s:
+        shutil.rmtree(asset_dir / pdf_sha256, ignore_errors=True)
+
+
 def main() -> None:
     """Start the worker, or say why it cannot start."""
     logging.basicConfig(
@@ -495,16 +567,17 @@ def main() -> None:
     # starting is held by nobody: the process that took it is gone and
     # nothing else will ever release it. Reclaiming before the loop starts
     # returns a document a restart interrupted without waiting a poll.
-    failed, requeued = reclaim_leases(_MAX_LEASE_ATTEMPTS, _RECLAIM_ERROR)
+    failed_shas, requeued = reclaim_leases(_MAX_LEASE_ATTEMPTS, _RECLAIM_ERROR)
     if requeued:
         _log.info(
             "Requeued %d PDF job(s) left leased by a dead worker", requeued
         )
-    if failed:
+    if failed_shas:
+        _clear_reclaimed_crops(failed_shas, PDF_ASSET_DIR)
         _log.warning(
             "Failed %d PDF job(s) that took %d leases without a parse ever "
             "finishing",
-            failed,
+            len(failed_shas),
             _MAX_LEASE_ATTEMPTS,
         )
     ocr = load_ocr_model(base_url=VLLM_URL)

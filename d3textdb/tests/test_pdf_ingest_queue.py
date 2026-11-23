@@ -375,9 +375,9 @@ def test_an_outstanding_lease_is_reclaimed_exactly_once(db: D3TextDB):
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     db.lease_next_pdf_job()
 
-    assert db.reclaim_leases(_CAP, _SPENT) == (0, 1)
+    assert db.reclaim_leases(_CAP, _SPENT) == ([], 1)
     assert _reload(db, job.job_id).status is PdfIngestStatus.pending
-    assert db.reclaim_leases(_CAP, _SPENT) == (0, 0)
+    assert db.reclaim_leases(_CAP, _SPENT) == ([], 0)
 
 
 def test_a_lease_out_of_attempts_is_failed_rather_than_requeued(
@@ -391,7 +391,7 @@ def test_a_lease_out_of_attempts_is_failed_rather_than_requeued(
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     _lease_to_the_cap(db, job.job_id)
 
-    assert db.reclaim_leases(_CAP, _SPENT) == (1, 0)
+    assert db.reclaim_leases(_CAP, _SPENT) == (["sha-a"], 0)
 
     spent = _reload(db, job.job_id)
     assert spent.status is PdfIngestStatus.failed
@@ -407,7 +407,7 @@ def test_a_spent_lease_does_not_hold_up_the_rest_of_the_queue(db: D3TextDB):
     _lease_to_the_cap(db, poison.job_id)
     db.lease_next_pdf_job()
 
-    assert db.reclaim_leases(_CAP, _SPENT) == (1, 1)
+    assert db.reclaim_leases(_CAP, _SPENT) == (["sha-a"], 1)
 
     assert _reload(db, poison.job_id).status is PdfIngestStatus.failed
     leased = db.lease_next_pdf_job()
@@ -421,7 +421,7 @@ def test_reclaim_leaves_finished_and_pending_jobs_alone(db: D3TextDB):
     db.lease_next_pdf_job()
     db.complete_pdf_job(done.job_id, _store_reference(db), 1)
 
-    assert db.reclaim_leases(_CAP, _SPENT) == (0, 0)
+    assert db.reclaim_leases(_CAP, _SPENT) == ([], 0)
     assert _reload(db, done.job_id).status is PdfIngestStatus.done
     assert _reload(db, pending.job_id).status is PdfIngestStatus.pending
 
@@ -436,7 +436,7 @@ def test_two_reclaims_racing_requeue_an_outstanding_lease_once(
         lambda: file_db.reclaim_leases(_CAP, _SPENT), threads=2
     )
 
-    assert sorted(counts) == [(0, 0), (0, 1)]
+    assert sorted(counts) == [([], 0), ([], 1)]
 
 
 def test_listing_a_project_returns_its_jobs_oldest_first(db: D3TextDB):

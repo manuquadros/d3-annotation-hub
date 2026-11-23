@@ -3371,7 +3371,9 @@ class D3TextDB:
             session.commit()
             return matched is not None
 
-    def reclaim_leases(self, max_attempts: int, error: str) -> tuple[int, int]:
+    def reclaim_leases(
+        self, max_attempts: int, error: str
+    ) -> tuple[list[str], int]:
         """Settle every outstanding lease, failing the ones out of attempts.
 
         For callers that reclaim at start-up, where an outstanding lease is
@@ -3387,7 +3389,10 @@ class D3TextDB:
         writer at a time, so no other worker sees the state between them and
         a crash between them commits neither.
 
-        :return: How many leases were failed, and how many were requeued.
+        :return: The ``pdf_sha256`` of every lease that was failed — so a
+            caller can also clear the figure crops a failed document's last
+            attempt left behind, which nothing else ever will — and how many
+            were requeued.
         """
         with Session(self.engine) as session:
             spent = session.scalars(
@@ -3399,7 +3404,7 @@ class D3TextDB:
                 .values(
                     status=PdfIngestStatus.failed, error=error, leased_at=None
                 )
-                .returning(col(PdfIngestJob.job_id))
+                .returning(col(PdfIngestJob.pdf_sha256))
             ).all()
             requeued = session.scalars(
                 update(PdfIngestJob)
@@ -3410,7 +3415,7 @@ class D3TextDB:
                 .returning(col(PdfIngestJob.job_id))
             ).all()
             session.commit()
-            return len(spent), len(requeued)
+            return list(spent), len(requeued)
 
     def pdf_job_project_ids(self, pdf_sha256: str) -> list[int]:
         """Return the projects that may see what this PDF's parse produced.

@@ -100,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project managers who also hold the annotator role can now see the annotation queue in the sidebar.
 - Pages no longer stall or error while another user's save is being written: reading the database and writing to it no longer lock each other out.
 - Archiving a project now deletes the uploaded PDF and figure crops of any imported article this was the last project holding, instead of leaving them on disk with nothing pointing at them. While any other project still holds the article, nothing is deleted.
+- A PDF import that fails for good — a corrupt file, a repeated crash, or an OCR outage that never recovers — no longer leaves its figure crops on disk forever with nothing pointing at them; they are now deleted along with the failure.
 
 ### Security
 

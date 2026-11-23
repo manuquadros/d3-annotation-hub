@@ -140,7 +140,7 @@ def _job(project_id: int):
     return queries.list_pdf_jobs_for_project(project_id)[0][0]
 
 
-def _start_up() -> tuple[int, int]:
+def _start_up() -> tuple[list[str], int]:
     """The reclaim ``main`` runs before it enters the loop."""
     return operations.reclaim_leases(
         pdf_worker._MAX_LEASE_ATTEMPTS, pdf_worker._RECLAIM_ERROR
@@ -463,6 +463,50 @@ class TestRetryClassification:
         assert not _run(monkeypatch, _FakeOcr(), _document())
 
 
+class TestCropCleanupOnTerminalFailure:
+    """Nothing else ever clears a document's figure-crop directory once its
+    last parse attempt is also the one that fails it for good."""
+
+    def test_reaching_the_retry_cap_removes_the_crop_directory(
+        self, queued, monkeypatch, tmp_path
+    ):
+        asset_dir = tmp_path / "assets"
+        crop_dir = asset_dir / _SHA
+        crop_dir.mkdir(parents=True)
+        (crop_dir / "001.png").write_bytes(b"a crop from a failed attempt")
+
+        def _parse(pdf_path, *, ocr=None, encode_image=None):
+            raise OcrResponseError("garbled")
+
+        monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+        ocr = _FakeOcr()
+        pdf_worker.run_once(ocr, asset_dir)
+        assert pdf_worker.run_once(ocr, asset_dir)
+
+        assert _job(queued).status is PdfIngestStatus.failed
+        assert not crop_dir.exists()
+
+    def test_a_job_still_under_the_cap_keeps_its_crop_directory(
+        self, queued, monkeypatch, tmp_path
+    ):
+        """Pinned against over-deleting: a requeued job is retried, not done,
+        and its crops are cleared by the next attempt's own asset_sink call,
+        not by this fix."""
+        asset_dir = tmp_path / "assets"
+        crop_dir = asset_dir / _SHA
+        crop_dir.mkdir(parents=True)
+        (crop_dir / "001.png").write_bytes(b"a crop from a failed attempt")
+
+        def _parse(pdf_path, *, ocr=None, encode_image=None):
+            raise OcrResponseError("garbled")
+
+        monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+        assert not pdf_worker.run_once(_FakeOcr(), asset_dir)
+
+        assert _job(queued).status is PdfIngestStatus.pending
+        assert crop_dir.exists()
+
+
 def test_a_lease_lost_mid_parse_keeps_the_article_out_of_the_queue(
     queued, db, monkeypatch, caplog
 ):
@@ -548,7 +592,7 @@ class TestARestartMidParse:
         """Not one poll interval later, and not two hours later."""
         assert operations.lease_next_pdf_job() is not None
 
-        assert _start_up() == (0, 1)
+        assert _start_up() == ([], 1)
 
         assert _job(queued).status is PdfIngestStatus.pending
 
@@ -586,6 +630,37 @@ class TestARestartMidParse:
         assert poison.status is PdfIngestStatus.failed
         assert poison.error == pdf_worker._RECLAIM_ERROR
         assert following.status is PdfIngestStatus.leased
+
+    def test_a_document_spent_out_by_the_reclaim_has_its_crops_removed(
+        self, db, make_project, tmp_path
+    ):
+        """The path called out as most likely to have left crops behind: a
+        document that took a lease repeatedly and never finished a parse."""
+        asset_dir = tmp_path / "assets"
+        poison_crops = asset_dir / _SHA
+        healthy_crops = asset_dir / "sha-next"
+        poison_crops.mkdir(parents=True)
+        healthy_crops.mkdir(parents=True)
+        (poison_crops / "001.png").write_bytes(b"stale crop")
+        (healthy_crops / "001.png").write_bytes(b"a crop still in use")
+
+        project_id = make_project()
+        operations.enqueue_pdf_job(_SHA, "/staged/poison.pdf", project_id)
+        operations.enqueue_pdf_job("sha-next", "/staged/next.pdf", project_id)
+        for _ in range(pdf_worker._MAX_LEASE_ATTEMPTS - 1):
+            leased = operations.lease_next_pdf_job()
+            assert leased is not None
+            operations.requeue_pdf_job(leased.job_id, leased.attempts)
+        operations.lease_next_pdf_job()  # poison, now leased at the cap
+        operations.lease_next_pdf_job()  # the healthy document, one attempt
+
+        failed_shas, requeued = _start_up()
+        pdf_worker._clear_reclaimed_crops(failed_shas, asset_dir)
+
+        assert failed_shas == [_SHA]
+        assert requeued == 1
+        assert not poison_crops.exists()
+        assert healthy_crops.exists()
 
 
 class TestSplitDocument:
