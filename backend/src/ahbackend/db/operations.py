@@ -72,8 +72,8 @@ def create_project(
     return annodb.create_project(name, description, required_annotators)
 
 
-def archive_project(project_id: int) -> None:
-    annodb.archive_project(project_id)
+def archive_project(project_id: int) -> list[str]:
+    return annodb.archive_project(project_id)
 
 
 def add_project_member(project_id: int, user_id: UUID, role: str) -> None:

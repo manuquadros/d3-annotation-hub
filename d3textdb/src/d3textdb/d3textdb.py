@@ -1578,9 +1578,21 @@ class D3TextDB:
             session.commit()
         return project_id
 
-    def archive_project(self, project_id: int) -> None:
+    def archive_project(self, project_id: int) -> list[str]:
         """Soft-delete a project; preserve annotation data, drop
-        relational/config rows."""
+        relational/config rows.
+
+        A PDF-derived reference this project held — either through a
+        ``PdfJobProject`` subscription or, for one added by DOI, only
+        through a ``ProjectReference`` — can lose its last subscriber or
+        reader here. Each such job is dropped the same way
+        ``remove_reference_from_project`` drops one, after the rows that
+        held it are gone.
+
+        :return: The ``pdf_sha256`` values whose staged PDF and figure crops
+            the caller must now delete because this project was the last
+            thing holding them. Empty in the common case.
+        """
         with Session(self.engine) as session:
             session.execute(
                 update(Project)
@@ -1596,6 +1608,31 @@ class D3TextDB:
                 sa_delete(ProjectOntology).where(
                     col(ProjectOntology.project_id) == project_id
                 )
+            )
+            # Collect, before the bulk deletes below drop the rows that name
+            # them, every PDF-ingest job this project holds — via a
+            # ProjectReference (which also catches a DOI-added reader with
+            # no subscription) or via a PdfJobProject subscription.
+            jobs = list(
+                session.scalars(
+                    select(PdfIngestJob).where(
+                        or_(
+                            col(PdfIngestJob.reference_id).in_(
+                                select(
+                                    col(ProjectReference.reference_id)
+                                ).where(
+                                    col(ProjectReference.project_id)
+                                    == project_id
+                                )
+                            ),
+                            col(PdfIngestJob.job_id).in_(
+                                select(col(PdfJobProject.job_id)).where(
+                                    col(PdfJobProject.project_id) == project_id
+                                )
+                            ),
+                        )
+                    )
+                ).all()
             )
             session.execute(
                 sa_delete(ProjectReference).where(
@@ -1614,7 +1651,14 @@ class D3TextDB:
                     col(UserLastProject.project_id) == project_id
                 )
             )
+            orphaned_shas = [
+                sha
+                for job in jobs
+                if (sha := self._orphan_pdf_job_if_unheld(session, job))
+                is not None
+            ]
             session.commit()
+            return orphaned_shas
 
     def get_project(self, project_id: int) -> Project | None:
         """Return the :class:`Project` with the given id, or ``None``."""
@@ -1796,6 +1840,41 @@ class D3TextDB:
             )
             session.commit()
 
+    def _orphan_pdf_job_if_unheld(
+        self, session: Session, job: PdfIngestJob
+    ) -> str | None:
+        """Delete ``job`` if nothing subscribes to or reads its article.
+
+        A parsed article reaches projects that never uploaded it: adding it
+        by its DOI matches the same row and links it with no subscription at
+        all. Those projects read a body citing the crops, so the last
+        subscriber leaving is not enough on its own — both populations must
+        be empty before the job, and the files it names, can go.
+
+        Callers must already have removed their own link (a
+        ``ProjectReference`` and/or ``PdfJobProject`` row) before calling
+        this, and must commit the session themselves.
+
+        :return: The ``pdf_sha256`` whose staged PDF and figure crops the
+            caller must now delete, or ``None`` when a subscriber or reader
+            remains.
+        """
+        subscriber = session.scalar(
+            select(col(PdfJobProject.project_id))
+            .where(col(PdfJobProject.job_id) == job.job_id)
+            .limit(1)
+        )
+        reader = session.scalar(
+            select(col(ProjectReference.project_id))
+            .where(col(ProjectReference.reference_id) == job.reference_id)
+            .limit(1)
+        )
+        if subscriber is not None or reader is not None:
+            return None
+        pdf_sha256 = job.pdf_sha256
+        session.delete(job)
+        return pdf_sha256
+
     def remove_reference_from_project(
         self, project_id: int, reference_id: int
     ) -> str | None:
@@ -1849,25 +1928,7 @@ class D3TextDB:
                     & (col(PdfJobProject.project_id) == project_id)
                 )
             )
-            subscriber = session.scalar(
-                select(col(PdfJobProject.project_id))
-                .where(col(PdfJobProject.job_id) == job.job_id)
-                .limit(1)
-            )
-            # A parsed article reaches projects that never uploaded it:
-            # adding it by its DOI matches the same row and links it with no
-            # subscription at all. Those projects read a body citing the
-            # crops, so the last subscriber leaving is not enough on its own.
-            reader = session.scalar(
-                select(col(ProjectReference.project_id))
-                .where(col(ProjectReference.reference_id) == reference_id)
-                .limit(1)
-            )
-            if subscriber is not None or reader is not None:
-                session.commit()
-                return None
-            pdf_sha256 = job.pdf_sha256
-            session.delete(job)
+            pdf_sha256 = self._orphan_pdf_job_if_unheld(session, job)
             session.commit()
             return pdf_sha256
 

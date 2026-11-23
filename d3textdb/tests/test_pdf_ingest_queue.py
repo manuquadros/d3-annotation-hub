@@ -518,6 +518,60 @@ def test_archiving_a_project_drops_its_subscription_only(db: D3TextDB):
     ]
 
 
+def _complete(db: D3TextDB, job: PdfIngestJob) -> int:
+    """Lease and finish ``job``, returning the article's reference id."""
+    reference_id = _store_reference(db)
+    leased = db.lease_next_pdf_job()
+    assert db.complete_pdf_job(leased.job_id, reference_id, leased.attempts)
+    return reference_id
+
+
+def test_archiving_the_last_project_holding_a_parsed_article_drops_its_job(
+    db: D3TextDB,
+):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    _complete(db, job)
+
+    orphaned = db.archive_project(1)
+
+    assert orphaned == [job.pdf_sha256]
+    with Session(db.engine) as session:
+        assert session.get(PdfIngestJob, job.job_id) is None
+
+
+def test_archiving_a_project_that_is_not_the_last_holder_keeps_the_job(
+    db: D3TextDB,
+):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 2)
+    _complete(db, job)
+
+    orphaned = db.archive_project(1)
+
+    assert orphaned == []
+    with Session(db.engine) as session:
+        assert session.get(PdfIngestJob, job.job_id) is not None
+
+
+def test_archiving_the_last_project_reading_a_doi_added_article_drops_its_job(
+    db: D3TextDB,
+):
+    """A project can hold a PDF-derived article with no subscription at all,
+    by adding it via DOI after another project's upload parsed it. Archiving
+    that reader must still find the job through its ``ProjectReference``,
+    with no ``PdfJobProject`` row to lead there."""
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    reference_id = _complete(db, job)
+    db.add_reference_to_project(2, reference_id)
+    db.remove_reference_from_project(1, reference_id)
+
+    orphaned = db.archive_project(2)
+
+    assert orphaned == [job.pdf_sha256]
+    with Session(db.engine) as session:
+        assert session.get(PdfIngestJob, job.job_id) is None
+
+
 _QUEUE_INDEX = "ix_pdf_ingest_job_status_created_at"
 
 

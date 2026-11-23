@@ -369,3 +369,37 @@ class TestRemovingTheArticle:
         assert queries.get_project_reference_ids(holder) == {reference_id}
         assert (staging / f"{_SHA}.pdf").exists()
         assert (assets / _SHA / "001.png").exists()
+
+
+class TestArchivingTheProject:
+    """Archiving the last project holding an imported article takes the
+    uploaded PDF and its figure crops with it, the same as removing the
+    article one reference at a time."""
+
+    def test_archiving_the_last_holder_takes_the_files_too(
+        self, db, client, make_project, imported
+    ):
+        manager_auth, staging, assets = imported
+        project_id = make_project()
+        _parse_into(db, project_id)
+
+        r = client.delete(f"/projects/{project_id}", headers=manager_auth)
+
+        assert r.status_code == 204, r.text
+        assert not (staging / f"{_SHA}.pdf").exists()
+        assert not (assets / _SHA).exists()
+
+    def test_archiving_one_of_two_holders_leaves_the_files_alone(
+        self, db, client, make_project, imported
+    ):
+        """The remaining project still reads the article and its figures."""
+        manager_auth, staging, assets = imported
+        first, second = make_project("One"), make_project("Two")
+        reference_id = _parse_into(db, first, second)
+
+        r = client.delete(f"/projects/{first}", headers=manager_auth)
+
+        assert r.status_code == 204, r.text
+        assert (staging / f"{_SHA}.pdf").exists()
+        assert (assets / _SHA / "001.png").exists()
+        assert queries.get_project_reference_ids(second) == {reference_id}

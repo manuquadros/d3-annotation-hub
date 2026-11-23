@@ -1246,11 +1246,17 @@ def archive_one_project(
     project_id: int,
     current_user: Annotated[User, Depends(users.get_current_admin)],
 ) -> None:
-    """Soft-delete (archive) a project. Requires the can_manage permission."""
+    """Soft-delete (archive) a project. Requires the can_manage permission.
+
+    Also drops the staged PDF and figure crops of any imported article this
+    was the last project holding — the same cleanup a manual reference
+    removal already does for one reference at a time.
+    """
     project = get_project(project_id)
     if project is None or project.archived_at is not None:
         raise HTTPException(status_code=404, detail="Project not found")
-    archive_project(project_id)
+    for pdf_sha256 in archive_project(project_id):
+        _delete_pdf_files(pdf_sha256)
 
 
 @app.get("/projects")
