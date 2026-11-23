@@ -321,6 +321,27 @@ class TestRetryClassification:
         assert job.status is PdfIngestStatus.pending
         assert job.attempts == 4
 
+    def test_a_standing_outage_eventually_fails_the_job(
+        self, queued, monkeypatch
+    ):
+        """A blip retries silently; an outage that outlasts the cap does not.
+
+        The real cap is large by design (an outage should ride out an
+        ordinary restart), so it is lowered here to keep the test fast.
+        """
+        monkeypatch.setattr(pdf_worker, "_MAX_OUTAGE_RETRY_ATTEMPTS", 3)
+        ocr = _FakeOcr()
+        down = _ocr_unavailable(httpx.ConnectError("refused"))
+        for _ in range(2):
+            assert not _run(monkeypatch, ocr, down)
+        assert _job(queued).status is PdfIngestStatus.pending
+
+        assert _run(monkeypatch, ocr, down)
+        job = _job(queued)
+        assert job.status is PdfIngestStatus.failed
+        assert job.attempts == 3
+        assert job.error == pdf_worker._OCR_OUTAGE_ERROR
+
     def test_a_page_that_times_out_is_retried_then_failed(
         self, queued, monkeypatch
     ):

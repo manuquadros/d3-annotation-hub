@@ -50,6 +50,15 @@ _IDLE_SECONDS = 5.0
 # failed job a manager can see instead of a loop that re-burns the GPU forever.
 _MAX_RETRY_ATTEMPTS = 2
 
+# An outage branch is deliberately uncapped by _MAX_RETRY_ATTEMPTS above — a
+# restarted OCR host should not fail a job after a couple of blips — but a
+# host that never comes back must still surface eventually. With nothing else
+# in the queue, a lease is retried about every _IDLE_SECONDS, so this many
+# attempts spans on the order of a few hours: long enough to outlast a
+# restart or a deploy, short enough that a standing outage is a same-day
+# manager-visible failure rather than a silent forever-loop.
+_MAX_OUTAGE_RETRY_ATTEMPTS = 2000
+
 # How alike the parsed title and the registered one must read before the
 # difference is worth logging. Loose enough that OCR dropping a diacritic or a
 # subtitle's punctuation is not reported as a disagreement.
@@ -89,6 +98,17 @@ _OCR_TIMEOUT_ERROR = (
     "A page of this PDF was still being read when the time allowed for one "
     "page ran out, on every attempt. Uploading it again will stop on the "
     "same page."
+)
+
+# What a manager reads for a job abandoned after the OCR host stayed
+# unreachable past _MAX_OUTAGE_RETRY_ATTEMPTS retries — a standing outage
+# rather than the routine restart that branch is meant to ride out silently.
+# Written out, not the bare cause, so it does not read like a page-parsing
+# failure: the fix is to bring the OCR server back, not to re-upload.
+_OCR_OUTAGE_ERROR = (
+    "The OCR server has been unreachable for far longer than a routine "
+    "restart, on every attempt. Confirm it is back up, then upload this PDF "
+    "again."
 )
 
 # Root-relative on purpose: the hostname would otherwise be frozen into body
@@ -313,7 +333,8 @@ def handle_parse_error(
     if isinstance(exc, OcrUnavailableError):
         # manuscribe reports an outage and a page that outlived the
         # per-request budget as the same error, and only the cause tells them
-        # apart. An outage ends on its own, so it is retried without a cap; a
+        # apart. An outage usually ends on its own, so it is retried past
+        # _MAX_RETRY_ATTEMPTS, under the much larger cap below instead; a
         # page that never finishes generating does not, and the next lease
         # re-parses the document only to wait out the same budget on the same
         # page, so it belongs with the capped retries below. Only
@@ -321,6 +342,14 @@ def handle_parse_error(
         # ``PoolTimeout`` are also ``TimeoutException`` subclasses but mean
         # the host was unreachable, which is an outage.
         if not isinstance(exc.__cause__, httpx.ReadTimeout):
+            if attempts >= _MAX_OUTAGE_RETRY_ATTEMPTS:
+                # Still unreachable after riding out far more than a routine
+                # restart: a standing outage, not a blip, so it stops cycling
+                # silently and becomes a failure a manager can see.
+                warn_if_reclaimed(
+                    fail_pdf_job(job_id, _OCR_OUTAGE_ERROR, attempts), job_id
+                )
+                return True
             if attempts > 1:
                 # A restarted vLLM leaves the pooled sockets dead and the
                 # cached context window stale. A reconnect that fails in turn
