@@ -1,17 +1,8 @@
 <script lang="ts">
-    import { untrack } from "svelte";
     import { SvelteSet } from "svelte/reactivity";
+    import { invalidateAll } from "$app/navigation";
     import "$lib/styles/management.css";
     import { errorDetail } from "$lib/utils/http";
-    import { formatYear } from "$lib/utils/referenceMeta";
-    interface Reference {
-        reference_id: number;
-        pubmed_id: number | null;
-        doi: string | null;
-        title: string;
-        authors: string;
-        year: number;
-    }
 
     interface Result {
         imported: number;
@@ -21,7 +12,21 @@
 
     let { data } = $props();
 
-    let references = $state<Reference[]>(untrack(() => data.references));
+    const STATUS = {
+        not_started: { label: "Not started", badge: "muted" },
+        in_progress: { label: "In progress", badge: "signal" },
+        ready_for_curation: { label: "Ready for curation", badge: "primary" },
+    } as const;
+
+    const documents = $derived(data.progress.documents);
+    const required = $derived(data.progress.required_annotators);
+    const counts = $derived({
+        not_started: documents.filter((d) => d.status === "not_started").length,
+        in_progress: documents.filter((d) => d.status === "in_progress").length,
+        ready_for_curation: documents.filter(
+            (d) => d.status === "ready_for_curation",
+        ).length,
+    });
     let input = $state("");
     let submitting = $state(false);
     let result = $state<Result | null>(null);
@@ -36,9 +41,7 @@
                 { method: "DELETE" },
             );
             if (res.ok) {
-                references = references.filter(
-                    (r) => r.reference_id !== referenceId,
-                );
+                await invalidateAll();
             } else {
                 errorMessage = `Failed to remove reference: ${await errorDetail(res)}`;
             }
@@ -81,10 +84,7 @@
                 result = await res.json();
                 if (result!.imported > 0) {
                     input = "";
-                    const listRes = await fetch(
-                        `/api/projects/${data.projectId}/references`,
-                    );
-                    if (listRes.ok) references = await listRes.json();
+                    await invalidateAll();
                 }
             }
         } catch (err) {
@@ -153,42 +153,87 @@
         </form>
     </section>
 
-    {#if references.length > 0}
+    <section class="card">
+        <h2>Annotation status</h2>
+        <p class="hint">
+            Each document needs {required} completed
+            {required === 1 ? "annotation" : "annotations"} before it enters the curation
+            queue.
+        </p>
+        <p>
+            <span class="badge muted">Not started: {counts.not_started}</span>
+            <span class="badge signal">In progress: {counts.in_progress}</span>
+            <span class="badge primary"
+                >Ready for curation: {counts.ready_for_curation}</span
+            >
+        </p>
+    </section>
+
+    {#if documents.length > 0}
         <section class="card">
-            <h2>Documents in this project ({references.length})</h2>
+            <h2>Documents in this project ({documents.length})</h2>
             <table>
                 <thead>
                     <tr>
+                        <th>Document</th>
                         <th>Identifier</th>
-                        <th>Title</th>
-                        <th>Authors</th>
-                        <th>Year</th>
+                        <th>Status</th>
+                        <th>Completed</th>
+                        <th>In progress</th>
                         <th></th>
                     </tr>
                 </thead>
                 <tbody>
-                    {#each references as ref (ref.reference_id)}
+                    {#each documents as doc (doc.reference_id)}
                         <tr>
+                            <td class="title">
+                                <a
+                                    href="/projects/{data.projectId}/documents/view?ref={encodeURIComponent(
+                                        doc.ref,
+                                    )}">{doc.citation}</a
+                                >
+                            </td>
                             <td class="monospace doi">
-                                {#if ref.doi}
-                                    {ref.doi}
-                                {:else if ref.pubmed_id}
-                                    PMID:{ref.pubmed_id}
+                                {#if doc.pubmed_id != null}
+                                    <div>PMID {doc.pubmed_id}</div>
+                                {/if}
+                                {#if doc.doi}
+                                    <div>DOI {doc.doi}</div>
+                                {/if}
+                                {#if doc.pubmed_id == null && !doc.doi}
+                                    —
+                                {/if}
+                            </td>
+                            <td>
+                                <span class="badge {STATUS[doc.status].badge}"
+                                    >{STATUS[doc.status].label}</span
+                                >
+                            </td>
+                            <td>
+                                {doc.completed_by.length}/{required}
+                                {#if doc.completed_by.length > 0}
+                                    <br /><small
+                                        >{doc.completed_by.join(", ")}</small
+                                    >
+                                {/if}
+                            </td>
+                            <td>
+                                {#if doc.in_progress_by.length > 0}
+                                    <small
+                                        >{doc.in_progress_by.join(", ")}</small
+                                    >
                                 {:else}
                                     —
                                 {/if}
                             </td>
-                            <td class="title">{ref.title}</td>
-                            <td class="authors">{ref.authors}</td>
-                            <td class="year">{formatYear(ref.year)}</td>
                             <td class="remove-cell">
                                 <button
                                     class="remove-btn"
                                     onclick={() =>
-                                        handleRemove(ref.reference_id)}
-                                    disabled={removing.has(ref.reference_id)}
+                                        handleRemove(doc.reference_id)}
+                                    disabled={removing.has(doc.reference_id)}
                                     title="Remove from project"
-                                    aria-label="Remove {ref.title} from project"
+                                    aria-label="Remove {doc.citation} from project"
                                     >×</button
                                 >
                             </td>
@@ -248,16 +293,6 @@
 
     td.title {
         font-weight: 500;
-    }
-
-    td.authors {
-        color: #555;
-        font-size: 0.85rem;
-    }
-
-    td.year {
-        white-space: nowrap;
-        color: #555;
     }
 
     td.remove-cell {

@@ -81,6 +81,38 @@ again. If it is the size limit the deployment puts on any request, ask an
 administrator to raise it; that one is a deployment setting, not something
 this page can change.
 
+## Following annotation progress
+
+Open **Documents** in the sidebar to see where every article in the project
+stands. **Annotation status** counts how many articles are in each status, and
+the **Documents in this project** table gives each article's status.
+
+- **Not started** — no annotator has saved any work on it.
+- **In progress** — at least one annotator has started or completed it, but
+  fewer than the project requires have marked it complete.
+- **Ready for curation** — enough annotators have marked it complete. The
+  article is now in the curation queue.
+
+The **Completed** column shows how many annotators have marked the article
+complete out of the number the project requires, and who they are.
+**In progress** names the annotators who have saved work on it but not yet
+marked it complete. An annotator who reopens a completed article and unmarks it
+no longer counts as having completed it.
+
+### Inspecting an article's annotations
+
+Click an article's title to open it read-only, with every annotation
+highlighted in the text and its relations listed on the right. Click a
+highlight or a relation to see its provenance:
+
+- **Annotated by** — the annotators who made it.
+- **Approved by** — the curators who kept it in their curated annotation, or
+  accepted the relation.
+- **Rejected by** — the curators who rejected the relation.
+
+Only annotators who have marked the article complete are shown. Work still in
+progress does not appear until the annotator marks it complete.
+
 ## Managing ontologies
 
 Under **Ontologies** you can import OWL files that define the entity types and

@@ -2,7 +2,10 @@ import uuid
 
 from d3textdb.schema import (
     AnnotationSnapshot,
+    AnnotationState,
     AnnotatorSnapshot,
+    CuratedAnnotation,
+    CurationDecision,
     EntityAnnotation,
     Ontology,
     OntologyProperty,
@@ -491,6 +494,67 @@ def get_project_queue_with_status(
         return queue
 
 
+def get_project_annotation_progress(
+    project_id: int,
+) -> list[
+    tuple[str, int, int | None, str | None, str, list[str], list[str]]
+]:
+    """Return every project reference with who has completed and who has
+    started it.
+
+    Returns (identifier, reference_id, pubmed_id, doi, citation, completed,
+    started) tuples, where
+    ``completed`` holds the emails of annotators with a completion snapshot
+    and ``started`` those with saved work but no snapshot, both sorted.
+    """
+    with Session(annodb.engine) as session:
+        completed: dict[int, set[str]] = {}
+        for ref_id, email in session.execute(
+            sa_select(col(AnnotationSnapshot.reference_id), col(User.email))
+            .join(User, col(User.user_id) == AnnotationSnapshot.user_id)
+            .where(col(AnnotationSnapshot.project_id) == project_id)
+        ).all():
+            completed.setdefault(ref_id, set()).add(email)
+        started: dict[int, set[str]] = {}
+        for ref_id, email in session.execute(
+            sa_select(col(AnnotationState.reference_id), col(User.email))
+            .join(User, col(User.user_id) == AnnotationState.user_id)
+            .where(col(AnnotationState.project_id) == project_id)
+        ).all():
+            started.setdefault(ref_id, set()).add(email)
+        rows = session.execute(
+            sa_select(
+                col(Reference.pubmed_id),
+                col(Reference.doi),
+                col(Reference.reference_id),
+                col(Reference.authors),
+                col(Reference.year),
+                col(Reference.title),
+            )
+            .join(
+                ProjectReference,
+                col(ProjectReference.reference_id) == Reference.reference_id,
+            )
+            .where(col(ProjectReference.project_id) == project_id)
+        ).all()
+        progress = []
+        for pubmed_id, doi, ref_id, authors, year, title in rows:
+            identifier = _queue_identifier(pubmed_id, doi, ref_id)
+            done = completed.get(ref_id, set())
+            progress.append(
+                (
+                    identifier,
+                    ref_id,
+                    pubmed_id,
+                    doi,
+                    _queue_label(authors, year, title) or identifier,
+                    sorted(done),
+                    sorted(started.get(ref_id, set()) - done),
+                )
+            )
+        return progress
+
+
 def get_curated_annotation(
     project_id: int, reference_id: int, curator_id: uuid.UUID
 ) -> tuple[list[Pointer], list[Relation]]:
@@ -498,6 +562,47 @@ def get_curated_annotation(
     if result is None:
         return [], []
     return result.pointers, result.relations
+
+
+def get_curated_annotations(
+    project_id: int, reference_id: int
+) -> list[AnnotatorSnapshot]:
+    """Return every curator's curated annotation of a reference."""
+    with Session(annodb.engine) as session:
+        curator_ids = session.scalars(
+            select(CuratedAnnotation.curator_id)
+            .where(col(CuratedAnnotation.project_id) == project_id)
+            .where(col(CuratedAnnotation.reference_id) == reference_id)
+        ).all()
+    return [
+        curated
+        for curator_id in curator_ids
+        if (
+            curated := annodb.get_curated_annotation(
+                project_id, reference_id, curator_id
+            )
+        )
+        is not None
+    ]
+
+
+def get_relation_verdicts(
+    project_id: int, relation_ids: list[int]
+) -> list[tuple[int, str, Verdict]]:
+    """Return (relation_id, curator email, verdict) for every recorded
+    verdict on the given relations."""
+    with Session(annodb.engine) as session:
+        rows = session.execute(
+            sa_select(
+                col(CurationDecision.relation_id),
+                col(User.email),
+                col(CurationDecision.verdict),
+            )
+            .join(User, col(User.user_id) == CurationDecision.curator_id)
+            .where(col(CurationDecision.project_id) == project_id)
+            .where(col(CurationDecision.relation_id).in_(relation_ids))
+        ).all()
+    return [(rel_id, email, verdict) for rel_id, email, verdict in rows]
 
 
 def list_pdf_jobs_for_project(

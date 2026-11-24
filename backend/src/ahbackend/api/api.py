@@ -22,6 +22,7 @@ from d3textdb.owl import (
     peek_ontology_metadata,
 )
 from d3textdb.schema import (
+    AnnotatorSnapshot,
     BodyFormat,
     EntityAnnotation,
     Ontology,
@@ -101,6 +102,7 @@ from ahbackend.db.operations import (
 from ahbackend.db.queries import (
     get_annotator_snapshots,
     get_curated_annotation,
+    get_curated_annotations,
     get_curation_claims,
     get_curation_decisions,
     get_curation_queue,
@@ -111,6 +113,7 @@ from ahbackend.db.queries import (
     get_ontology_properties_by_id,
     get_ontology_triples,
     get_project,
+    get_project_annotation_progress,
     get_project_members,
     get_project_ontologies,
     get_project_properties,
@@ -120,6 +123,7 @@ from ahbackend.db.queries import (
     get_reference_by_doi,
     get_reference_by_id,
     get_reference_by_pubmed_id,
+    get_relation_verdicts,
     get_user,
     get_user_auth,
     get_user_last_project,
@@ -133,6 +137,7 @@ from ahbackend.db.queries import (
     list_user_projects,
     list_users,
     pdf_job_project_ids,
+    resolve_reference,
     resolve_stored_reference,
     search_entities,
     search_users,
@@ -1649,6 +1654,203 @@ def get_project_references(
         ReferenceInfo.model_validate(r)
         for r in list_project_references(project_id)
     ]
+
+
+AnnotationStatus = Literal["not_started", "in_progress", "ready_for_curation"]
+
+
+class AnnotationProgressItem(BaseModel):
+    ref: str
+    reference_id: int
+    pubmed_id: int | None
+    doi: str | None
+    citation: str
+    completed_by: list[str]
+    in_progress_by: list[str]
+    status: AnnotationStatus
+
+
+class AnnotationProgress(BaseModel):
+    required_annotators: int
+    documents: list[AnnotationProgressItem]
+
+
+@app.get("/projects/{project_id}/annotation-progress")
+def project_annotation_progress(
+    project_id: int,
+    _: Annotated[User, Depends(users.require_manager)],
+) -> AnnotationProgress:
+    """Return each project reference's annotation status, for managers."""
+    project = get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    required = project.required_annotators
+    documents = []
+    for (
+        ref,
+        reference_id,
+        pubmed_id,
+        doi,
+        citation,
+        completed,
+        started,
+    ) in get_project_annotation_progress(project_id):
+        status: AnnotationStatus
+        # Same threshold the curation queue admits a reference at.
+        if len(completed) >= required:
+            status = "ready_for_curation"
+        elif completed or started:
+            status = "in_progress"
+        else:
+            status = "not_started"
+        documents.append(
+            AnnotationProgressItem(
+                ref=ref,
+                reference_id=reference_id,
+                pubmed_id=pubmed_id,
+                doi=doi,
+                citation=citation,
+                completed_by=completed,
+                in_progress_by=started,
+                status=status,
+            )
+        )
+    return AnnotationProgress(required_annotators=required, documents=documents)
+
+
+class ProvenanceOut(BaseModel):
+    """Who made an annotation and how curators judged it (emails, sorted)."""
+
+    annotated_by: list[str]
+    approved_by: list[str]
+    rejected_by: list[str]
+
+
+class ReferenceProvenanceOut(BaseModel):
+    """Every annotation made to a reference, merged across annotators and
+    curators.
+
+    ``pointer_provenance[i]`` describes ``annotation.pointers[i]``, and
+    ``relation_provenance[i]`` describes ``annotation.relations[i]``.
+    """
+
+    annotation: ReferenceAnnotationOut
+    pointer_provenance: list[ProvenanceOut]
+    relation_provenance: list[ProvenanceOut]
+
+
+class _Provenance:
+    def __init__(self) -> None:
+        self.annotated_by: set[str] = set()
+        self.approved_by: set[str] = set()
+        self.rejected_by: set[str] = set()
+
+    def out(self) -> ProvenanceOut:
+        return ProvenanceOut(
+            annotated_by=sorted(self.annotated_by),
+            approved_by=sorted(self.approved_by),
+            rejected_by=sorted(self.rejected_by),
+        )
+
+
+def merge_provenance(
+    snapshots: list[AnnotatorSnapshot],
+    curated: list[AnnotatorSnapshot],
+    verdicts: list[tuple[int, str, Verdict]],
+) -> tuple[
+    list[tuple[Pointer, ProvenanceOut]], list[tuple[Relation, ProvenanceOut]]
+]:
+    """Merge annotators' completed snapshots, curators' curated annotations
+    and relation verdicts into one deduplicated set of attributed
+    annotations.
+
+    Inclusion in a curated annotation or an accepted verdict counts as
+    approval; a rejected verdict as rejection.
+    """
+    pointers: dict[tuple[str, int, int, str], tuple[Pointer, _Provenance]] = {}
+    relations: dict[int, tuple[Relation, _Provenance]] = {}
+
+    def attribute(snap: AnnotatorSnapshot, curator: bool) -> None:
+        email = str(snap.user.email)
+        for p in snap.pointers:
+            key = (p.entity_id, p.offset, p.length, p.field)
+            prov = pointers.setdefault(key, (p, _Provenance()))[1]
+            (prov.approved_by if curator else prov.annotated_by).add(email)
+        for r in snap.relations:
+            rel_id = persisted_id(r.relation_id)
+            prov = relations.setdefault(rel_id, (r, _Provenance()))[1]
+            (prov.approved_by if curator else prov.annotated_by).add(email)
+
+    for snap in snapshots:
+        attribute(snap, curator=False)
+    for snap in curated:
+        attribute(snap, curator=True)
+    for rel_id, email, verdict in verdicts:
+        if rel_id in relations:
+            prov = relations[rel_id][1]
+            if verdict is Verdict.accepted:
+                prov.approved_by.add(email)
+            else:
+                prov.rejected_by.add(email)
+    return (
+        [(p, prov.out()) for p, prov in pointers.values()],
+        [(r, prov.out()) for r, prov in relations.values()],
+    )
+
+
+@app.get("/projects/{project_id}/provenance")
+def reference_provenance(
+    project_id: int,
+    ref_identifier: str,
+    current_user: Annotated[User, Depends(users.require_manager)],
+) -> ReferenceProvenanceOut:
+    """Return a reference's annotations with who made and approved each,
+    for managers.
+
+    Annotators count once they have completed the reference; work still in
+    progress is not shown.
+    """
+    ref = resolve_reference(ref_identifier, project_id)
+    if ref is None:
+        raise HTTPException(status_code=404, detail="Reference not found")
+    reference_id = persisted_id(ref.reference_id)
+    snapshots = get_annotator_snapshots(project_id, reference_id)
+    curated = get_curated_annotations(project_id, reference_id)
+    relation_ids = [
+        persisted_id(r.relation_id)
+        for snap in (*snapshots, *curated)
+        for r in snap.relations
+    ]
+    pointers, relations = merge_provenance(
+        snapshots, curated, get_relation_verdicts(project_id, relation_ids)
+    )
+    curies = {p.entity_id for p, _ in pointers} | {
+        curie for r, _ in relations for curie in (r.subject, r.object)
+    }
+    reference = ref.model_copy(
+        update={
+            "abstract": render_reference_abstract(ref),
+            "body": render_reference_body(ref),
+        }
+    )
+    annotation = ReferenceAnnotationOut(
+        user=current_user,
+        reference=ReferenceOut.model_validate(reference),
+        entities=[
+            EntityAnnotationOut.model_validate(e)
+            for e in get_entities_by_curies(sorted(curies))
+        ],
+        pointers=[PointerOut.model_validate(p) for p, _ in pointers],
+        relations=[RelationOut.model_validate(r) for r, _ in relations],
+        completed=False,
+        last_updated=None,
+        project_id=project_id,
+    )
+    return ReferenceProvenanceOut(
+        annotation=annotation,
+        pointer_provenance=[prov for _, prov in pointers],
+        relation_provenance=[prov for _, prov in relations],
+    )
 
 
 @app.post("/projects/{project_id}/references")

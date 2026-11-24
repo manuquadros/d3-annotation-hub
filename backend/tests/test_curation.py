@@ -799,3 +799,99 @@ class TestRenameEntityCurie:
         assert len(renamed) == 1
         assert renamed[0].entity_id == _NEW_CURIE
         assert db.get_entity_project_id(_NEW_CURIE) == project_id
+
+
+_MANAGER_EMAIL = "manager@curation-test.example"
+_MANAGER_PASSWORD = "manage-secret"
+
+
+class TestReferenceProvenance:
+    @pytest.fixture()
+    def manager_auth(self, db, project, login) -> dict:
+        project_id, _ = project
+        uid = db.create_user(DbUser(email=_MANAGER_EMAIL), _MANAGER_PASSWORD)
+        db.add_project_member(project_id, uid, "manager")
+        return login(_MANAGER_EMAIL, _MANAGER_PASSWORD)
+
+    def _provenance(self, client, auth, project_id: int) -> dict:
+        r = client.get(
+            f"/projects/{project_id}/provenance?ref_identifier={_PMID}",
+            headers=auth,
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def _by_entity(self, body: dict) -> dict[str, dict]:
+        return {
+            p["entity_id"]: prov
+            for p, prov in zip(
+                body["annotation"]["pointers"],
+                body["pointer_provenance"],
+                strict=True,
+            )
+        }
+
+    def test_curated_annotation_marks_what_it_kept_as_approved(
+        self, seeded, manager_auth
+    ):
+        client, curator_auth, project_id, ref_id = seeded
+        r = client.post(
+            f"/projects/{project_id}/curation/{ref_id}",
+            json=TestSaveCuratedAnnotation()._curated_payload(ref_id),
+            headers=curator_auth,
+        )
+        assert r.status_code == 204
+
+        body = self._provenance(client, manager_auth, project_id)
+        pointers = self._by_entity(body)
+        assert pointers[_SUBJECT] == {
+            "annotated_by": [_ANNOTATOR_EMAIL],
+            "approved_by": [_CURATOR_EMAIL],
+            "rejected_by": [],
+        }
+        assert pointers[_OBJECT]["approved_by"] == []
+        assert body["relation_provenance"] == [
+            {
+                "annotated_by": [_ANNOTATOR_EMAIL],
+                "approved_by": [_CURATOR_EMAIL],
+                "rejected_by": [],
+            }
+        ]
+        assert {e["entity_id"] for e in body["annotation"]["entities"]} == {
+            _SUBJECT,
+            _OBJECT,
+        }
+
+    def test_rejected_verdict_is_reported_on_the_relation(
+        self, seeded, manager_auth
+    ):
+        client, curator_auth, project_id, _ = seeded
+        relation_id = _relation_id(client, curator_auth, project_id)
+        r = client.post(
+            f"/projects/{project_id}/curation/claims/{relation_id}/verdict",
+            json={"verdict": "rejected"},
+            headers=curator_auth,
+        )
+        assert r.status_code == 204
+
+        body = self._provenance(client, manager_auth, project_id)
+        assert body["relation_provenance"][0]["rejected_by"] == [
+            _CURATOR_EMAIL
+        ]
+        assert body["relation_provenance"][0]["approved_by"] == []
+
+    def test_unknown_reference_returns_404(self, seeded, manager_auth):
+        client, _, project_id, _ = seeded
+        r = client.get(
+            f"/projects/{project_id}/provenance?ref_identifier=999",
+            headers=manager_auth,
+        )
+        assert r.status_code == 404
+
+    def test_curator_cannot_read_provenance(self, seeded):
+        client, curator_auth, project_id, _ = seeded
+        r = client.get(
+            f"/projects/{project_id}/provenance?ref_identifier={_PMID}",
+            headers=curator_auth,
+        )
+        assert r.status_code == 403

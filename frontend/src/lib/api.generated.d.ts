@@ -546,8 +546,32 @@ export interface paths {
         /**
          * Archive One Project
          * @description Soft-delete (archive) a project. Requires the can_manage permission.
+         *
+         *     Also drops the staged PDF and figure crops of any imported article this
+         *     was the last project holding — the same cleanup a manual reference
+         *     removal already does for one reference at a time.
          */
         delete: operations["archive_one_project"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/annotation-progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Project Annotation Progress
+         * @description Return each project reference's annotation status, for managers.
+         */
+        get: operations["project_annotation_progress"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -928,6 +952,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reference Provenance
+         * @description Return a reference's annotations with who made and approved each,
+         *     for managers.
+         *
+         *     Annotators count once they have completed the reference; work still in
+         *     progress is not shown.
+         */
+        get: operations["reference_provenance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/queue": {
         parameters: {
             query?: never;
@@ -1120,6 +1168,35 @@ export interface components {
             imported: number;
             /** Not Found */
             not_found: string[];
+        };
+        /** AnnotationProgress */
+        AnnotationProgress: {
+            /** Documents */
+            documents: components["schemas"]["AnnotationProgressItem"][];
+            /** Required Annotators */
+            required_annotators: number;
+        };
+        /** AnnotationProgressItem */
+        AnnotationProgressItem: {
+            /** Citation */
+            citation: string;
+            /** Completed By */
+            completed_by: string[];
+            /** Doi */
+            doi: string | null;
+            /** In Progress By */
+            in_progress_by: string[];
+            /** Pubmed Id */
+            pubmed_id: number | null;
+            /** Ref */
+            ref: string;
+            /** Reference Id */
+            reference_id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "not_started" | "in_progress" | "ready_for_curation";
         };
         /** AnnotatorSnapshotResponse */
         AnnotatorSnapshotResponse: {
@@ -1605,6 +1682,18 @@ export interface components {
             /** Range Curie */
             range_curie?: string | null;
         };
+        /**
+         * ProvenanceOut
+         * @description Who made an annotation and how curators judged it (emails, sorted).
+         */
+        ProvenanceOut: {
+            /** Annotated By */
+            annotated_by: string[];
+            /** Approved By */
+            approved_by: string[];
+            /** Rejected By */
+            rejected_by: string[];
+        };
         /** QueueItem */
         QueueItem: {
             /** Citation */
@@ -1767,6 +1856,21 @@ export interface components {
             volume: string;
             /** Year */
             year: number;
+        };
+        /**
+         * ReferenceProvenanceOut
+         * @description Every annotation made to a reference, merged across annotators and
+         *     curators.
+         *
+         *     ``pointer_provenance[i]`` describes ``annotation.pointers[i]``, and
+         *     ``relation_provenance[i]`` describes ``annotation.relations[i]``.
+         */
+        ReferenceProvenanceOut: {
+            annotation: components["schemas"]["ReferenceAnnotationOut"];
+            /** Pointer Provenance */
+            pointer_provenance: components["schemas"]["ProvenanceOut"][];
+            /** Relation Provenance */
+            relation_provenance: components["schemas"]["ProvenanceOut"][];
         };
         /** RejectedPdf */
         RejectedPdf: {
@@ -3023,6 +3127,41 @@ export interface operations {
             };
         };
     };
+    project_annotation_progress: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: number;
+            };
+            cookie?: {
+                auth_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnotationProgress"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     curation_claims: {
         parameters: {
             query?: never;
@@ -3777,6 +3916,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProposedPropertyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reference_provenance: {
+        parameters: {
+            query: {
+                ref_identifier: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: number;
+            };
+            cookie?: {
+                auth_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceProvenanceOut"];
                 };
             };
             /** @description Validation Error */

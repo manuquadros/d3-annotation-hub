@@ -74,6 +74,100 @@
         "title": "AddReferencesResponse",
         "type": "object"
       },
+      "AnnotationProgress": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/AnnotationProgressItem"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "required_annotators": {
+            "title": "Required Annotators",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "required_annotators",
+          "documents"
+        ],
+        "title": "AnnotationProgress",
+        "type": "object"
+      },
+      "AnnotationProgressItem": {
+        "properties": {
+          "citation": {
+            "title": "Citation",
+            "type": "string"
+          },
+          "completed_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Completed By",
+            "type": "array"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "in_progress_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "In Progress By",
+            "type": "array"
+          },
+          "pubmed_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pubmed Id"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "reference_id": {
+            "title": "Reference Id",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "not_started",
+              "in_progress",
+              "ready_for_curation"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "reference_id",
+          "pubmed_id",
+          "doi",
+          "citation",
+          "completed_by",
+          "in_progress_by",
+          "status"
+        ],
+        "title": "AnnotationProgressItem",
+        "type": "object"
+      },
       "AnnotatorSnapshotResponse": {
         "properties": {
           "created_at": {
@@ -1476,6 +1570,39 @@
         "title": "ProposedPropertyRequest",
         "type": "object"
       },
+      "ProvenanceOut": {
+        "description": "Who made an annotation and how curators judged it (emails, sorted).",
+        "properties": {
+          "annotated_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Annotated By",
+            "type": "array"
+          },
+          "approved_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Approved By",
+            "type": "array"
+          },
+          "rejected_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rejected By",
+            "type": "array"
+          }
+        },
+        "required": [
+          "annotated_by",
+          "approved_by",
+          "rejected_by"
+        ],
+        "title": "ProvenanceOut",
+        "type": "object"
+      },
       "QueueItem": {
         "properties": {
           "citation": {
@@ -1953,6 +2080,35 @@
           "body"
         ],
         "title": "ReferenceOut",
+        "type": "object"
+      },
+      "ReferenceProvenanceOut": {
+        "description": "Every annotation made to a reference, merged across annotators and\ncurators.\n\n``pointer_provenance[i]`` describes ``annotation.pointers[i]``, and\n``relation_provenance[i]`` describes ``annotation.relations[i]``.",
+        "properties": {
+          "annotation": {
+            "$ref": "#/components/schemas/ReferenceAnnotationOut"
+          },
+          "pointer_provenance": {
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceOut"
+            },
+            "title": "Pointer Provenance",
+            "type": "array"
+          },
+          "relation_provenance": {
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceOut"
+            },
+            "title": "Relation Provenance",
+            "type": "array"
+          }
+        },
+        "required": [
+          "annotation",
+          "pointer_provenance",
+          "relation_provenance"
+        ],
+        "title": "ReferenceProvenanceOut",
         "type": "object"
       },
       "RejectedPdf": {
@@ -4510,7 +4666,7 @@
     },
     "/projects/{project_id}": {
       "delete": {
-        "description": "Soft-delete (archive) a project. Requires the can_manage permission.",
+        "description": "Soft-delete (archive) a project. Requires the can_manage permission.\n\nAlso drops the staged PDF and figure crops of any imported article this\nwas the last project holding \u2014 the same cleanup a manual reference\nremoval already does for one reference at a time.",
         "operationId": "archive_one_project",
         "parameters": [
           {
@@ -4641,6 +4797,78 @@
           }
         },
         "summary": "Get One Project"
+      }
+    },
+    "/projects/{project_id}/annotation-progress": {
+      "get": {
+        "description": "Return each project reference's annotation status, for managers.",
+        "operationId": "project_annotation_progress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Project Annotation Progress"
       }
     },
     "/projects/{project_id}/curation/claims": {
@@ -6324,6 +6552,87 @@
           }
         },
         "summary": "Create Project Proposed Property"
+      }
+    },
+    "/projects/{project_id}/provenance": {
+      "get": {
+        "description": "Return a reference's annotations with who made and approved each,\nfor managers.\n\nAnnotators count once they have completed the reference; work still in\nprogress is not shown.",
+        "operationId": "reference_provenance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ref_identifier",
+            "required": true,
+            "schema": {
+              "title": "Ref Identifier",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferenceProvenanceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reference Provenance"
       }
     },
     "/projects/{project_id}/queue": {

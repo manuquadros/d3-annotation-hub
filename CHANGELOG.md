@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project managers can upload PDFs to a project. Files are accepted and queued for background parsing straight away; uploading the same PDF twice does not parse it twice, one another project already had parsed joins this project's queue at once, and one whose parse failed is retried by uploading it again.
 - Project managers get an Import PDFs page, which uploads a batch and then tracks it: a progress bar over the batch, each PDF shown as queued, parsing, finished with a link into the annotation queue, or failed with the reason. Closing the page or navigating away does not interrupt parsing, and reopening it picks the batch back up.
 - Each row in a project's PDF parsing queue is named with the file the manager uploaded, so a failed document can be traced back to the file to send again. Two projects that uploaded the same PDF under different names each see their own.
+- From the Documents page, a manager can open an article read-only with its completed annotations and relations highlighted, and click any of them to see who annotated it and which curators approved or rejected it.
+- The Documents page shows each article as not started, in progress or ready for curation, with who has completed it and who is still working on it, and counts how many articles are in each status.
 - Retrieve PubMed abstract when fulltext is not available via PMC.
 - Show a progress bar when importing (potentially large) ontologies.
 - Extract metadata from the ontology file to populate the import fields.
