@@ -1440,6 +1440,10 @@ export interface components {
             filename: string | null;
             /** Job Id */
             job_id: number;
+            /** Pages Done */
+            pages_done: number;
+            /** Pages Total */
+            pages_total: number | null;
             /** Reference Id */
             reference_id: number | null;
             status: components["schemas"]["PdfIngestStatus"];

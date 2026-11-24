@@ -1742,6 +1742,12 @@ class PdfJobOut(BaseModel):
     #: What this project uploaded the PDF under, or ``None`` for a job queued
     #: before the name was recorded. Shown as text, never joined onto a path.
     filename: str | None
+    #: Pages OCR'd so far, and the PDF's page count once rendering has found
+    #: it. Both are 0/``None`` until the worker leases the job; ``pages_total``
+    #: stays ``None`` for a job that finishes (or fails) before the worker
+    #: gets that far.
+    pages_done: int
+    pages_total: int | None
 
 
 def _upload_filename(file: StreamedUpload) -> str | None:
@@ -1904,6 +1910,8 @@ def get_project_pdf_jobs(
             error=job.error,
             reference_id=job.reference_id,
             filename=filename,
+            pages_done=job.pages_done,
+            pages_total=job.pages_total,
         )
         for job, filename in list_pdf_jobs_for_project(project_id)
     ]

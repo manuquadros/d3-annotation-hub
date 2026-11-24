@@ -1893,6 +1893,7 @@ _MIGRATION_STEPS_WITH_UPGRADE_TESTS = frozenset(
         "_migrate_reference_body_format",
         "_migrate_pdf_queue_index",
         "_migrate_pdf_job_filename",
+        "_migrate_pdf_job_progress",
     }
 )
 

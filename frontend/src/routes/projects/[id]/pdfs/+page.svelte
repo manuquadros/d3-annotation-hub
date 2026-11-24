@@ -201,7 +201,7 @@
         {#if jobs.length === 0}
             <p class="empty">No PDFs have been queued for this project.</p>
         {:else}
-            <ImportProgress {steps}>
+            <ImportProgress {steps} perStepBar>
                 {#snippet detail(step)}
                     {@const job = jobsByStep.get(step.step)}
                     {#if job?.status === "done" && job.reference_id !== null}

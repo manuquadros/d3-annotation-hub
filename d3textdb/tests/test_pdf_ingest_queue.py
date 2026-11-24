@@ -371,6 +371,36 @@ def test_requeue_returns_the_job_to_the_queue_keeping_its_attempts(
     assert released.attempts == 2
 
 
+def test_set_pdf_job_progress_records_pages_done_and_total(db: D3TextDB):
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    leased = db.lease_next_pdf_job()
+    assert leased is not None
+
+    assert db.set_pdf_job_progress(job.job_id, leased.attempts, 3, 12)
+
+    progressing = _reload(db, job.job_id)
+    assert progressing.pages_done == 3
+    assert progressing.pages_total == 12
+
+
+def test_a_reclaimed_worker_cannot_report_progress_for_the_job_it_lost(
+    db: D3TextDB,
+):
+    """Its stray write must not clobber the replacement worker's progress."""
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    slow = db.lease_next_pdf_job()
+    db.reclaim_leases(_CAP, _SPENT)
+    reclaiming = db.lease_next_pdf_job()
+    assert slow is not None and reclaiming is not None
+
+    assert db.set_pdf_job_progress(job.job_id, reclaiming.attempts, 5, 10)
+    assert not db.set_pdf_job_progress(job.job_id, slow.attempts, 1, 10)
+
+    running = _reload(db, job.job_id)
+    assert running.pages_done == 5
+    assert running.pages_total == 10
+
+
 def test_an_outstanding_lease_is_reclaimed_exactly_once(db: D3TextDB):
     job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
     db.lease_next_pdf_job()
@@ -504,6 +534,37 @@ def test_the_job_filename_is_added_to_a_database_that_predates_it(
         None,
         "named.pdf",
     ]
+
+
+def test_the_job_progress_columns_are_added_to_a_database_that_predates_them(
+    tmp_path: Path,
+):
+    """Opening an older database adds ``pages_total``/``pages_done``.
+
+    ``create_all`` creates missing tables, never missing columns, so without
+    the migration a progress write would fail on a database carrying data.
+    Dropping both columns reproduces that database.
+    """
+    path = tmp_path / "legacy.db"
+    db = _make_db(D3TextDB(path=path))
+    job, _ = db.enqueue_pdf_job("sha-a", "/staged/a.pdf", 1)
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE pdf_ingest_job DROP COLUMN pages_total"
+        )
+        conn.exec_driver_sql(
+            "ALTER TABLE pdf_ingest_job DROP COLUMN pages_done"
+        )
+    db.engine.dispose()
+
+    reopened = D3TextDB(path=path)
+    leased = reopened.lease_next_pdf_job()
+    assert leased is not None
+    assert reopened.set_pdf_job_progress(job.job_id, leased.attempts, 2, 5)
+
+    progressing = _reload(reopened, job.job_id)
+    assert progressing.pages_done == 2
+    assert progressing.pages_total == 5
 
 
 def test_archiving_a_project_drops_its_subscription_only(db: D3TextDB):

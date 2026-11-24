@@ -971,6 +971,21 @@
             "title": "Job Id",
             "type": "integer"
           },
+          "pages_done": {
+            "title": "Pages Done",
+            "type": "integer"
+          },
+          "pages_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages Total"
+          },
           "reference_id": {
             "anyOf": [
               {
@@ -991,7 +1006,9 @@
           "status",
           "error",
           "reference_id",
-          "filename"
+          "filename",
+          "pages_done",
+          "pages_total"
         ],
         "title": "PdfJobOut",
         "type": "object"

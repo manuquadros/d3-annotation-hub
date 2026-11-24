@@ -37,6 +37,10 @@ def test_a_pdf_travels_from_enqueue_to_done(db, make_project):
     assert leased is not None
     assert leased.job_id == job.job_id
 
+    assert operations.update_pdf_job_progress(job.job_id, leased.attempts, 2, 5)
+    progressing, _ = queries.list_pdf_jobs_for_project(project_id)[0]
+    assert (progressing.pages_done, progressing.pages_total) == (2, 5)
+
     reference_id = _reference(db)
     assert operations.complete_pdf_job(
         job.job_id, reference_id, leased.attempts

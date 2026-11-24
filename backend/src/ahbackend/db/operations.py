@@ -400,6 +400,12 @@ def fail_pdf_job(job_id: int, error: str, attempt: int) -> bool:
     return annodb.fail_pdf_job(job_id, error, attempt)
 
 
+def update_pdf_job_progress(
+    job_id: int, attempt: int, pages_done: int, pages_total: int
+) -> bool:
+    return annodb.set_pdf_job_progress(job_id, attempt, pages_done, pages_total)
+
+
 def requeue_pdf_job(job_id: int, attempt: int) -> bool:
     return annodb.requeue_pdf_job(job_id, attempt)
 

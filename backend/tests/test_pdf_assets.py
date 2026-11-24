@@ -36,7 +36,9 @@ def _document(src: str) -> ParsedDocument:
     return ParsedDocument(html=html, title="T", byline="Doe, J.", doi=None)
 
 
-def _parse_one_figure(pdf_path, *, ocr=None, encode_image=None):
+def _parse_one_figure(
+    pdf_path, *, ocr=None, encode_image=None, on_page_done=None
+):
     """A fake parse that pushes one crop through whatever sink it is given.
 
     Falls back to manuscribe's own default when handed none, so a body still

@@ -334,6 +334,8 @@ class TestPdfJobs:
                 "error": "OCR blew up",
                 "reference_id": None,
                 "filename": "a.pdf",
+                "pages_done": 0,
+                "pages_total": None,
             }
         ]
 

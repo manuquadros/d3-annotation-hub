@@ -127,7 +127,7 @@ def queued(db, make_project, staging):
 def _run(monkeypatch, ocr, outcome) -> bool:
     """One pass of the loop, with the parse replaced by ``outcome``."""
 
-    def _parse(pdf_path, *, ocr=None, encode_image=None):
+    def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -285,6 +285,41 @@ class TestAParsedDocument:
         assert [r.reference_id for r in db.list_project_references(queued)] == [
             job.reference_id
         ]
+
+    def test_page_progress_is_recorded_as_the_parse_reports_it(
+        self, queued, monkeypatch
+    ):
+        def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
+            on_page_done(1, 3)
+            on_page_done(2, 3)
+            on_page_done(3, 3)
+            return _document()
+
+        monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+        assert pdf_worker.run_once(_FakeOcr(), _ASSETS)
+
+        job = _job(queued)
+        assert (job.pages_done, job.pages_total) == (3, 3)
+
+    def test_a_progress_write_that_fails_does_not_abort_the_parse(
+        self, queued, monkeypatch
+    ):
+        """The callback is best-effort telemetry, not part of the parse."""
+
+        def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
+            on_page_done(1, 1)
+            return _document()
+
+        def _broken_update(job_id, attempt, pages_done, pages_total):
+            raise RuntimeError("db is unavailable")
+
+        monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
+        monkeypatch.setattr(
+            pdf_worker, "update_pdf_job_progress", _broken_update
+        )
+        assert pdf_worker.run_once(_FakeOcr(), _ASSETS)
+
+        assert _job(queued).status is PdfIngestStatus.done
 
 
 class TestRetryClassification:
@@ -516,7 +551,7 @@ def test_a_lease_lost_mid_parse_keeps_the_article_out_of_the_queue(
     twice, once per worker that parsed the PDF.
     """
 
-    def _parse(pdf_path, *, ocr=None, encode_image=None):
+    def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
         stale = _job(queued)
         operations.requeue_pdf_job(stale.job_id, stale.attempts)
         operations.lease_next_pdf_job()
@@ -553,7 +588,7 @@ class TestAMovedStagingDirectory:
         (moved / f"{_SHA}.pdf").write_bytes(b"%PDF-1.7\n")
         monkeypatch.setattr(pdf_worker, "PDF_STAGING_DIR", moved)
 
-        def _parse(pdf_path, *, ocr=None, encode_image=None):
+        def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
             # Reading it is the point: a path that merely looks right but
             # names no file would pass an equality check.
             assert pathlib.Path(pdf_path).read_bytes()
@@ -738,7 +773,7 @@ def test_another_writer_commits_while_a_parse_is_in_flight(
     project_id = file_db.create_project("Locking", required_annotators=1)
     file_db.enqueue_pdf_job(_SHA, str(tmp_path / "a.pdf"), project_id)
 
-    def _parse(pdf_path, *, ocr=None, encode_image=None):
+    def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
         with file_db.engine.connect() as conn:
             # Far below the engine's own busy timeout, so a lock still held
             # here fails this insert in a moment rather than stalling the

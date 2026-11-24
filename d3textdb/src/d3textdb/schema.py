@@ -351,6 +351,12 @@ class PdfIngestJob(SQLModel, table=True):
     reference_id: int | None = Field(
         default=None, foreign_key="reference.reference_id"
     )
+    # Set once the worker has rendered the PDF's pages, before OCR starts;
+    # ``None`` until then (queued, or a job predating this column). Together
+    # with ``pages_done`` this is a progress readout, not a correctness
+    # invariant — nothing downstream reads it besides the import page.
+    pages_total: int | None = None
+    pages_done: int = Field(default=0)
     leased_at: datetime | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     # onupdate so a status transition advances updated_at on its own —

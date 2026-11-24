@@ -32,6 +32,8 @@ function job(
         error: null,
         reference_id: null,
         filename: null,
+        pages_done: 0,
+        pages_total: null,
         ...extra,
     };
 }
@@ -116,9 +118,25 @@ describe("toImportSteps", () => {
         ]);
     });
 
-    test("scores a leased document half done so the bar moves on pickup", () => {
+    test("a leased job with a known page count reports it, not binary", () => {
+        const [leased] = toImportSteps([
+            job(2, "leased", { pages_done: 3, pages_total: 8 }),
+        ]);
+        expect(leased.counts).toEqual({ loaded: 3, total: 8 });
+        expect(leased.isBinary).toBe(false);
+    });
+
+    test("a leased job with no page count yet falls back to the icon alone", () => {
         const [leased] = toImportSteps([job(2, "leased")]);
-        expect(leased.counts).toEqual({ loaded: 1, total: 2 });
+        expect(leased.counts).toEqual({ loaded: 0, total: 0 });
+        expect(leased.isBinary).toBe(true);
+    });
+
+    test("a non-leased job is always binary, whatever its counts say", () => {
+        const [done] = toImportSteps([
+            job(3, "done", { pages_done: 8, pages_total: 8 }),
+        ]);
+        expect(done.isBinary).toBe(true);
     });
 
     test("labels each step with the filename the manager uploaded", () => {

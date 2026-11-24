@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Settings and New Project pages now use the shared management stylesheet.
 - The Admin panel now uses the shared management stylesheet, so it matches the other management pages: wider content, even spacing between sections, slightly larger feedback and table text, bold table headers with hairline rules. A proposed entity's Accept button is no longer shrunk and out of line with its Reject neighbour.
 - The save indicator, project switcher, and class picker now draw their colors from the Digidive palette, so they match the rest of the app: the "Saving…"/"Saved"/error pill is brand blue, green, and dark red; the selected project and "Create new project" are brand blue rather than near-black; both dropdowns get the standard Digidive border.
+- The PDF import page now shows a progress bar per document, with a live page count, instead of one bar averaged across the whole batch. A document's bar appears only while it is being parsed and disappears the moment it finishes.
 
 ### Fixed
 

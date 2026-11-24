@@ -256,6 +256,7 @@ class D3TextDB:
             self._migrate_reference_body_format()
             self._migrate_pdf_queue_index()
             self._migrate_pdf_job_filename()
+            self._migrate_pdf_job_progress()
             self._setup_fts()
 
     def __del__(self) -> None:
@@ -402,6 +403,35 @@ class D3TextDB:
             conn.exec_driver_sql(
                 f"ALTER TABLE pdf_job_project ADD COLUMN filename {sql_type}"
             )
+
+    def _migrate_pdf_job_progress(self) -> None:
+        """Add ``pdf_ingest_job.pages_total``/``pages_done`` to older databases.
+
+        ``create_all`` creates missing tables, never missing columns, so
+        columns added to an existing model need their own step. No backfill:
+        a job already ``done``/``failed`` has nothing left to report progress
+        on, and a ``pending``/``leased`` one is picked up by the worker's next
+        write.
+        """
+        table = SQLModel.metadata.tables["pdf_ingest_job"]
+        with self.engine.begin() as conn:
+            columns = conn.exec_driver_sql(
+                "PRAGMA table_info('pdf_ingest_job')"
+            ).fetchall()
+            # PRAGMA columns: cid, name, type, notnull, dflt_value, pk
+            existing = {row[1] for row in columns}
+            if "pages_total" not in existing:
+                sql_type = table.c.pages_total.type.compile(self.engine.dialect)
+                conn.exec_driver_sql(
+                    "ALTER TABLE pdf_ingest_job ADD COLUMN pages_total "
+                    f"{sql_type}"
+                )
+            if "pages_done" not in existing:
+                sql_type = table.c.pages_done.type.compile(self.engine.dialect)
+                conn.exec_driver_sql(
+                    "ALTER TABLE pdf_ingest_job ADD COLUMN pages_done "
+                    f"{sql_type} NOT NULL DEFAULT 0"
+                )
 
     def _entity_fk_needs_cascade(self, table: str) -> bool:
         with self.engine.connect() as conn:
@@ -3339,6 +3369,33 @@ class D3TextDB:
                 .values(
                     status=PdfIngestStatus.failed, error=error, leased_at=None
                 )
+                .returning(col(PdfIngestJob.job_id))
+            )
+            session.commit()
+            return matched is not None
+
+    def set_pdf_job_progress(
+        self, job_id: int, attempt: int, pages_done: int, pages_total: int
+    ) -> bool:
+        """Record how far the worker has gotten OCRing this job's pages.
+
+        Best-effort telemetry, not a correctness path: a manager watching the
+        import page reads it, nothing else does. Fenced by ``attempt`` like
+        the terminal transitions, so a reclaimed worker's stray write matches
+        no row and is silently dropped rather than clobbering the replacement
+        worker's progress.
+
+        :param attempt: the lease's epoch, as :meth:`complete_pdf_job`.
+        :return: Whether the job was still this caller's to update.
+        """
+        with Session(self.engine) as session:
+            matched = session.scalar(
+                update(PdfIngestJob)
+                .where(
+                    col(PdfIngestJob.job_id) == job_id,
+                    col(PdfIngestJob.attempts) == attempt,
+                )
+                .values(pages_done=pages_done, pages_total=pages_total)
                 .returning(col(PdfIngestJob.job_id))
             )
             session.commit()

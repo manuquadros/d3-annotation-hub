@@ -25,11 +25,12 @@ const STEP_STATUS: Record<PdfJob["status"], ImportStep["status"]> = {
 };
 
 /**
- * One progress step per queued PDF, for the shared `<progress>` bar.
+ * One progress step per queued PDF, for its own per-row bar.
  *
- * A document is parsed as a unit with no intermediate reporting, so a leased
- * job is scored half done: the bar moves when the worker picks a document up
- * as well as when it finishes, instead of sitting still for minutes.
+ * A leased job reports real pages-OCR'd/pages-total counts once the worker
+ * has rendered the PDF (`pages_total` set); before that — or for a status
+ * other than "leased" — there is nothing to show a fraction of, so the row
+ * falls back to its icon alone.
  *
  * The label is the name this project uploaded the file under, so a failed row
  * points at the file to re-upload. Jobs queued before names were recorded
@@ -40,8 +41,8 @@ export function toImportSteps(jobs: PdfJob[]): ImportStep[] {
         step: String(job.job_id),
         label: job.filename ?? `PDF #${job.job_id}`,
         status: STEP_STATUS[job.status],
-        counts: { loaded: job.status === "leased" ? 1 : 0, total: 2 },
-        isBinary: true,
+        counts: { loaded: job.pages_done, total: job.pages_total ?? 0 },
+        isBinary: !(job.status === "leased" && job.pages_total),
     }));
 }
 

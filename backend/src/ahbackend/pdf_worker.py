@@ -35,6 +35,7 @@ from ahbackend.db.operations import (
     reclaim_leases,
     requeue_pdf_job,
     store_reference,
+    update_pdf_job_progress,
 )
 from ahbackend.fetch import fetch_metadata_from_doi
 from ahbackend.utils import persisted_id
@@ -483,10 +484,28 @@ def run_once(ocr: OcrModel, asset_dir: Path) -> bool:
         return True
     started = time.monotonic()
     try:
+
+        def on_page_done(pages_done: int, pages_total: int) -> None:
+            # Best-effort telemetry, called from manuscribe's OCR worker
+            # threads: a write that fails or races must not propagate into
+            # the pool and abort an otherwise-healthy parse.
+            try:
+                update_pdf_job_progress(
+                    job_id, job.attempts, pages_done, pages_total
+                )
+            except Exception:
+                _log.exception(
+                    "PDF job %d: could not record progress (%d/%d)",
+                    job_id,
+                    pages_done,
+                    pages_total,
+                )
+
         doc = lightonocr_pdf_to_document(
             source,
             ocr=ocr,
             encode_image=asset_sink(asset_dir, job.pdf_sha256),
+            on_page_done=on_page_done,
         )
         reference_id = store_reference(
             reference_from(doc, doi_metadata(doc.doi))
