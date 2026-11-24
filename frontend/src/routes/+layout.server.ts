@@ -1,8 +1,11 @@
 import { redirect } from "@sveltejs/kit";
 import { API_BASE_URL } from "$lib/config";
 import type { QueueItem } from "$lib/api";
+import type { components } from "$lib/api.generated";
 import { showsAnnotationQueue } from "$lib/utils/sidebarQueue";
 import type { LayoutServerLoad } from "./$types";
+
+type ProjectRoles = components["schemas"]["ProjectRolesResponse"];
 
 export const load: LayoutServerLoad = async ({ cookies, url }) => {
     const token = cookies.get("auth_token");
@@ -16,8 +19,8 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
             authenticated: false,
             isSuperuser: false,
             isAdmin: false,
-            isCurator: false,
-            isAnnotator: false,
+            canCurate: false,
+            canAnnotate: false,
             isProjectManager: false,
             projects: [],
             currentProjectId: null,
@@ -62,8 +65,8 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
     const isSuperuser = me?.is_super_user === true;
     const isAdmin = me?.can_manage === true || isSuperuser;
 
-    let isCurator = false;
-    let isAnnotator = false;
+    let canCurate = false;
+    let canAnnotate = false;
     let isProjectManager = false;
     if (currentProjectId !== null) {
         const rolesRes = await fetch(
@@ -71,10 +74,10 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
             { headers },
         );
         if (rolesRes.ok) {
-            const roles = (await rolesRes.json()).roles as string[];
-            isCurator = roles.includes("curator");
-            isAnnotator = roles.includes("annotator");
-            isProjectManager = roles.includes("manager");
+            const body = (await rolesRes.json()) as ProjectRoles;
+            canCurate = body.can_curate;
+            canAnnotate = body.can_annotate;
+            isProjectManager = body.roles.includes("manager");
         }
     }
 
@@ -86,7 +89,7 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
     let queue: QueueItem[] | null = null;
     if (
         currentProjectId !== null &&
-        showsAnnotationQueue({ isSuperuser, isCurator, isAnnotator })
+        showsAnnotationQueue({ isSuperuser, canAnnotate })
     ) {
         const queueRes = await fetch(
             `${API_BASE_URL}/projects/${currentProjectId}/queue`,
@@ -99,8 +102,8 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
         authenticated: true,
         isSuperuser,
         isAdmin,
-        isCurator,
-        isAnnotator,
+        canCurate,
+        canAnnotate,
         isProjectManager,
         projects,
         currentProjectId,

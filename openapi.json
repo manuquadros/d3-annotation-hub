@@ -1214,6 +1214,10 @@
       },
       "ProjectResponse": {
         "properties": {
+          "curators_annotate": {
+            "title": "Curators Annotate",
+            "type": "boolean"
+          },
           "description": {
             "anyOf": [
               {
@@ -1242,13 +1246,22 @@
           "project_id",
           "name",
           "description",
-          "required_annotators"
+          "required_annotators",
+          "curators_annotate"
         ],
         "title": "ProjectResponse",
         "type": "object"
       },
       "ProjectRolesResponse": {
         "properties": {
+          "can_annotate": {
+            "title": "Can Annotate",
+            "type": "boolean"
+          },
+          "can_curate": {
+            "title": "Can Curate",
+            "type": "boolean"
+          },
           "roles": {
             "items": {
               "type": "string"
@@ -1258,7 +1271,9 @@
           }
         },
         "required": [
-          "roles"
+          "roles",
+          "can_annotate",
+          "can_curate"
         ],
         "title": "ProjectRolesResponse",
         "type": "object"
@@ -7085,6 +7100,134 @@
           }
         },
         "summary": "Remove Reference"
+      }
+    },
+    "/projects/{project_id}/roles/annotator": {
+      "delete": {
+        "description": "Drop the annotator role: curators annotate and managers curate.",
+        "operationId": "delete_annotator_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Annotator Role"
+      },
+      "post": {
+        "description": "Restore the annotator role: annotators annotate, curators curate.",
+        "operationId": "restore_annotator_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Annotator Role"
       }
     },
     "/projects/{project_id}/users/search": {

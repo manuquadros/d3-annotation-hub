@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Project managers can delete a project's Annotator role from the Users page: curators then annotate and managers decide what goes into the database. Restoring the role brings back the three-role setup.
 - The database location can now be set in `config.toml` (`[database]` table), so a deployment can keep it outside the application directory and survive a redeploy. Unset, it stays where it has always been.
 - Figures from an imported PDF appear in the article, loaded as separate images so the article text itself stays small; they are visible only to members of a project the PDF was uploaded to.
 - A PDF uploaded to a project is parsed in the background and joins the annotation queue as soon as it is ready, without waiting for the rest of the batch.
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- In a project where annotators annotate, managers no longer curate; a manager who should curate needs the curator role.
 - Removing a PDF-imported article from the last project that has it now also deletes the uploaded file and the figures taken out of it, which cannot be undone. While any other project still has the article, nothing is deleted.
 - A PDF batch that declares more than the 512 MB an upload may carry is now turned away as it arrives, with that reason shown, instead of being written to the server's disk first and then partly accepted.
 - Reopening an article imported from a PDF no longer re-downloads its figures: the browser keeps them for a week, and when it does check back the server confirms them without resending the images. An article with 12 figures re-transferred 2.1 MB on every visit before, and none of it now.

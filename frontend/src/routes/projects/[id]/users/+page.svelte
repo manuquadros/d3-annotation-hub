@@ -1,5 +1,6 @@
 <script lang="ts">
     import { invalidateAll } from "$app/navigation";
+    import { untrack } from "svelte";
     import "$lib/styles/management.css";
     import { errorDetail } from "$lib/utils/http";
 
@@ -20,14 +21,17 @@
         | { status: "not_found"; email: string }
         | { status: "error"; message: string };
 
-    const PROJECT_ROLES = ["annotator", "curator"] as const;
-    type ProjectRole = (typeof PROJECT_ROLES)[number];
+    type ProjectRole = "annotator" | "curator";
     const ROLE_ICONS: Record<ProjectRole, string> = {
         annotator: "ph-pencil-simple",
         curator: "ph-seal-check",
     };
 
     let { data } = $props();
+
+    let projectRoles = $derived<ProjectRole[]>(
+        data.curatorsAnnotate ? ["curator"] : ["annotator", "curator"],
+    );
 
     // Writable derived without untrack(): the list has to pick up the reload
     // triggered by invalidateAll(), while local edits still apply optimistically.
@@ -39,7 +43,7 @@
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     let lookup = $state<LookupState>({ status: "idle" });
-    let selectedRole = $state<ProjectRole>("annotator");
+    let selectedRole = $state<ProjectRole>(untrack(() => projectRoles[0]));
 
     let newUserEmail = $state("");
     let newPassword = $state("");
@@ -106,7 +110,7 @@
         suggestions = [];
         showDropdown = false;
         newPassword = "";
-        selectedRole = "annotator";
+        selectedRole = projectRoles[0];
         addError = null;
     }
 
@@ -214,6 +218,29 @@
         await invalidateAll();
     }
 
+    let rolesError = $state<string | null>(null);
+    let rolesBusy = $state(false);
+
+    async function setAnnotatorRole(present: boolean) {
+        rolesError = null;
+        rolesBusy = true;
+        try {
+            const res = await fetch(
+                `/api/projects/${data.projectId}/roles/annotator`,
+                { method: present ? "POST" : "DELETE" },
+            );
+            if (!res.ok) {
+                rolesError = await errorDetail(res);
+                return;
+            }
+            // Who annotates and who curates changed, and the sidebar reads
+            // that from the layout.
+            await invalidateAll();
+        } finally {
+            rolesBusy = false;
+        }
+    }
+
     function roleLabel(role: string): string {
         return role === "manager"
             ? "Manager"
@@ -312,8 +339,9 @@
                         bind:value={selectedRole}
                         disabled={submitting}
                     >
-                        <option value="annotator">Annotator</option>
-                        <option value="curator">Curator</option>
+                        {#each projectRoles as role (role)}
+                            <option value={role}>{roleLabel(role)}</option>
+                        {/each}
                     </select>
                 </div>
 
@@ -409,7 +437,7 @@
                             <td class="email">{member.email}</td>
                             <td>
                                 <div class="role-toggles">
-                                    {#each PROJECT_ROLES as role (role)}
+                                    {#each projectRoles as role (role)}
                                         {@const active =
                                             member.roles.includes(role)}
                                         <button
@@ -471,6 +499,64 @@
             </table>
         </section>
     {/if}
+    <section class="card">
+        <h2>Roles</h2>
+        <table class="roles">
+            <tbody>
+                <tr>
+                    <th>Annotator</th>
+                    {#if data.curatorsAnnotate}
+                        <td
+                            ><span class="muted"
+                                >Deleted: curators annotate.</span
+                            ></td
+                        >
+                        <td>
+                            <button
+                                class="btn small"
+                                disabled={rolesBusy}
+                                onclick={() => setAnnotatorRole(true)}
+                            >
+                                Restore role
+                            </button>
+                        </td>
+                    {:else}
+                        <td>Annotates articles.</td>
+                        <td>
+                            <button
+                                class="btn small danger"
+                                disabled={rolesBusy}
+                                onclick={() => setAnnotatorRole(false)}
+                            >
+                                Delete role
+                            </button>
+                        </td>
+                    {/if}
+                </tr>
+                <tr>
+                    <th>Curator</th>
+                    <td>
+                        {data.curatorsAnnotate
+                            ? "Annotates articles."
+                            : "Decides which annotations go into the database."}
+                    </td>
+                    <td></td>
+                </tr>
+                <tr>
+                    <th>Manager</th>
+                    <td>
+                        {data.curatorsAnnotate
+                            ? "Decides which annotations go into the database and administers the project."
+                            : "Administers the project."}
+                    </td>
+                    <td></td>
+                </tr>
+            </tbody>
+        </table>
+        {#if rolesError}
+            <p class="error">{rolesError}</p>
+        {/if}
+    </section>
 </div>
 
 <style>

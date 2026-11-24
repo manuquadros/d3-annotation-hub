@@ -2,7 +2,7 @@ from uuid import UUID
 
 from d3textdb.schema import UserAuth
 
-from ahbackend.api.api import can_access_project, can_curate_project
+from ahbackend.api.api import can_access_project
 from ahbackend.db.queries import _clamp_limit, _clamp_offset, _queue_label
 from ahbackend.utils import cse_citation
 
@@ -35,20 +35,6 @@ class TestCanAccessProject:
 
     def test_returns_false_when_user_auth_is_none_and_no_roles(self):
         assert not can_access_project(None, [])
-
-
-class TestCanCurateProject:
-    def test_returns_true_when_user_has_curator_role(self):
-        assert can_curate_project(None, ["curator"])
-
-    def test_returns_true_when_user_has_manager_role(self):
-        assert can_curate_project(None, ["manager"])
-
-    def test_returns_false_when_user_has_annotator_role_only(self):
-        assert not can_curate_project(make_user_auth(), ["annotator"])
-
-    def test_returns_false_when_user_auth_is_none_and_no_roles(self):
-        assert not can_curate_project(None, [])
 
 
 class TestCseCitation:

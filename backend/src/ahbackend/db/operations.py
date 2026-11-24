@@ -72,6 +72,12 @@ def create_project(
     return annodb.create_project(name, description, required_annotators)
 
 
+def set_project_curators_annotate(
+    project_id: int, curators_annotate: bool
+) -> None:
+    annodb.set_project_curators_annotate(project_id, curators_annotate)
+
+
 def archive_project(project_id: int) -> list[str]:
     return annodb.archive_project(project_id)
 

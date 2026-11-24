@@ -43,16 +43,22 @@ const layoutData = {
     authenticated: true,
     isSuperuser: true as const,
     isAdmin: true,
-    isCurator: false,
-    isAnnotator: true,
+    canCurate: false,
+    canAnnotate: true,
     isProjectManager: true,
     currentProjectId: 7,
     queue: null,
     email: "manager@example.com",
 };
 
-function usersPageData(members = [member()]) {
-    return { ...layoutData, projects: [], projectId: 7, members };
+function usersPageData(members = [member()], curatorsAnnotate = false) {
+    return {
+        ...layoutData,
+        projects: [],
+        projectId: 7,
+        members,
+        curatorsAnnotate,
+    };
 }
 
 function adminPageData() {
@@ -243,5 +249,69 @@ describe("admin project mutations refresh the layout", () => {
         await fireEvent.click(remove);
 
         await waitFor(() => expect(invalidateAllMock).toHaveBeenCalledTimes(1));
+    });
+});
+
+describe("project users page follows the project's workflow", () => {
+    const roleToggles = (container: HTMLElement) =>
+        [...container.querySelectorAll(".role-toggles button[title]")].map(
+            (b) => b.getAttribute("title"),
+        );
+
+    test("a three-tier project offers annotator and curator", () => {
+        const { container } = render(ProjectUsersPage, {
+            props: { data: usersPageData([member({ roles: [] })]) },
+        });
+
+        expect(roleToggles(container)).toEqual([
+            "Add Annotator role",
+            "Add Curator role",
+        ]);
+    });
+
+    test("a project where curators annotate has no annotator role", () => {
+        const { container } = render(ProjectUsersPage, {
+            props: { data: usersPageData([member({ roles: [] })], true) },
+        });
+
+        expect(roleToggles(container)).toEqual(["Add Curator role"]);
+    });
+});
+
+describe("the Roles section switches the annotator role", () => {
+    test("deleting the annotator role refreshes the layout", async () => {
+        const calls: string[] = [];
+        handler = (url, init) => {
+            calls.push(`${init?.method} ${url}`);
+            return new Response(null, { status: 204 });
+        };
+        const { container } = render(ProjectUsersPage, {
+            props: { data: usersPageData() },
+        });
+
+        await fireEvent.click(button(container, "Delete role"));
+
+        await waitFor(() => expect(invalidateAllMock).toHaveBeenCalledTimes(1));
+        expect(calls).toEqual(["DELETE /api/projects/7/roles/annotator"]);
+    });
+
+    test("a refused deletion shows the reason and keeps the layout", async () => {
+        handler = () => fail(409, "Remove the annotator role from a@x first.");
+        const { container, findByText } = render(ProjectUsersPage, {
+            props: { data: usersPageData() },
+        });
+
+        await fireEvent.click(button(container, "Delete role"));
+
+        await findByText("Remove the annotator role from a@x first.");
+        expect(invalidateAllMock).not.toHaveBeenCalled();
+    });
+
+    test("a deleted annotator role can be restored", () => {
+        const { container } = render(ProjectUsersPage, {
+            props: { data: usersPageData([member()], true) },
+        });
+
+        expect(button(container, "Restore role")).toBeTruthy();
     });
 });

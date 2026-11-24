@@ -255,7 +255,7 @@
                         </nav>
                     {/if}
 
-                    {#if data.isCurator}
+                    {#if data.canCurate}
                         <nav>
                             <p class="title">Curation</p>
                             <a

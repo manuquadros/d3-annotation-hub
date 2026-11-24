@@ -1068,6 +1068,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/roles/annotator": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Annotator Role
+         * @description Restore the annotator role: annotators annotate, curators curate.
+         */
+        post: operations["restore_annotator_role"];
+        /**
+         * Delete Annotator Role
+         * @description Drop the annotator role: curators annotate and managers curate.
+         */
+        delete: operations["delete_annotator_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/users/search": {
         parameters: {
             query?: never;
@@ -1587,6 +1611,8 @@ export interface components {
         };
         /** ProjectResponse */
         ProjectResponse: {
+            /** Curators Annotate */
+            curators_annotate: boolean;
             /** Description */
             description: string | null;
             /** Name */
@@ -1598,6 +1624,10 @@ export interface components {
         };
         /** ProjectRolesResponse */
         ProjectRolesResponse: {
+            /** Can Annotate */
+            can_annotate: boolean;
+            /** Can Curate */
+            can_curate: boolean;
             /** Roles */
             roles: string[];
         };
@@ -4154,6 +4184,72 @@ export interface operations {
             path: {
                 project_id: number;
                 reference_id: number;
+            };
+            cookie?: {
+                auth_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_annotator_role: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: number;
+            };
+            cookie?: {
+                auth_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_annotator_role: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                project_id: number;
             };
             cookie?: {
                 auth_token?: string | null;

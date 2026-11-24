@@ -99,12 +99,20 @@ class Project(SQLModel, table=True):
 
     :cvar required_annotators: Number of independent annotator completions
         required before a reference becomes available for curation. Default 2.
+    :cvar curators_annotate: Two-tier workflow: curators annotate and
+        managers curate, with no annotator role. Off by default (three tiers:
+        annotators annotate, curators curate, managers administer).
     """
 
     project_id: int | None = Field(default=None, primary_key=True)
     name: str
     description: str | None = None
     required_annotators: int = Field(default=2)
+    # A DDL default too, so a fresh table matches one the migration altered
+    # and a raw insert that predates the column still succeeds.
+    curators_annotate: bool = Field(
+        default=False, sa_column_kwargs={"server_default": "0"}
+    )
     archived_at: datetime | None = Field(default=None, index=True)
 
 

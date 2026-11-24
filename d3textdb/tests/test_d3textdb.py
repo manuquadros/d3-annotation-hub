@@ -1894,9 +1894,29 @@ _MIGRATION_STEPS_WITH_UPGRADE_TESTS = frozenset(
         "_migrate_pdf_queue_index",
         "_migrate_pdf_job_filename",
         "_migrate_pdf_job_progress",
+        "_migrate_project_curators_annotate",
         "_migrate_user_email_unique",
     }
 )
+
+
+def test_curators_annotate_is_added_to_a_database_that_predates_it(
+    tmp_path,
+) -> None:
+    """An existing project opens as three-tier after the upgrade."""
+    path = tmp_path / "legacy.db"
+    db = D3TextDB(path)
+    project_id = db.create_project("Legacy")
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE project DROP COLUMN curators_annotate"
+        )
+    db.engine.dispose()
+
+    project = D3TextDB(path).get_project(project_id)
+
+    assert project is not None
+    assert project.curators_annotate is False
 
 
 def test_user_can_be_created_on_a_database_without_unique_email(

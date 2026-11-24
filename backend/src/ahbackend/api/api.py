@@ -90,6 +90,7 @@ from ahbackend.db.operations import (
     requeue_pdf_job,
     save_curated_annotation,
     set_curation_decision,
+    set_project_curators_annotate,
     set_user_last_project,
     set_user_permissions,
     store_ontology_metadata,
@@ -610,6 +611,10 @@ def set_last_project(
 
 class ProjectRolesResponse(BaseModel):
     roles: list[str]
+    #: What the roles let the user do here, which depends on the project's
+    #: workflow: clients gate on these, never on role names.
+    can_annotate: bool
+    can_curate: bool
 
 
 @app.get("/me/project-roles")
@@ -619,7 +624,11 @@ def get_project_roles(
 ) -> ProjectRolesResponse:
     """Return the current user's roles in a specific project."""
     roles = get_user_project_roles(current_user.user_id, project_id)
-    return ProjectRolesResponse(roles=roles)
+    return ProjectRolesResponse(
+        roles=roles,
+        can_annotate=can_annotate_project(project_id, roles),
+        can_curate=can_curate_project(project_id, roles),
+    )
 
 
 @app.get("/admin/ontologies")
@@ -1230,6 +1239,7 @@ class ProjectResponse(BaseModel):
     name: str
     description: str | None
     required_annotators: int
+    curators_annotate: bool
 
 
 @app.post("/projects", status_code=201)
@@ -1292,6 +1302,40 @@ def get_one_project(
         if not roles:
             raise HTTPException(status_code=403, detail="Access denied")
     return ProjectResponse.model_validate(project)
+
+
+@app.delete("/projects/{project_id}/roles/annotator", status_code=204)
+def delete_annotator_role(
+    project_id: int,
+    _: Annotated[User, Depends(users.require_manager)],
+) -> None:
+    """Drop the annotator role: curators annotate and managers curate."""
+    if get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    # Annotators would keep a role that no longer lets them annotate.
+    annotators = [
+        u.email
+        for u, roles in get_project_members(project_id)
+        if "annotator" in roles
+    ]
+    if annotators:
+        raise HTTPException(
+            status_code=409,
+            detail="Remove the annotator role from "
+            f"{', '.join(sorted(annotators))} first.",
+        )
+    set_project_curators_annotate(project_id, True)
+
+
+@app.post("/projects/{project_id}/roles/annotator", status_code=204)
+def restore_annotator_role(
+    project_id: int,
+    _: Annotated[User, Depends(users.require_manager)],
+) -> None:
+    """Restore the annotator role: annotators annotate, curators curate."""
+    if get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    set_project_curators_annotate(project_id, False)
 
 
 class AddMemberRequest(BaseModel):
@@ -1382,6 +1426,11 @@ def add_member_to_project(
         raise HTTPException(
             status_code=422,
             detail=f"role must be one of {sorted(VALID_ROLES)}",
+        )
+    if body.role == "annotator" and _curators_annotate(project_id):
+        raise HTTPException(
+            status_code=422,
+            detail="This project has no annotator role: curators annotate.",
         )
 
     generated_password: str | None = None
@@ -2313,7 +2362,7 @@ def curation_queue(
     """Return references ready for curation (have enough annotator
     completions)."""
     roles = get_user_project_roles(current_user.user_id, project_id)
-    if not can_curate_project(user_auth, roles):
+    if not can_curate_project(project_id, roles):
         raise HTTPException(status_code=403, detail="Curator access required")
     refs = get_curation_queue(project_id)
     return [
@@ -2375,7 +2424,7 @@ def curation_claims(
 ) -> ClaimsResponse:
     """Return all unique relations from completed annotations, with evidence."""
     roles = get_user_project_roles(current_user.user_id, project_id)
-    if not can_curate_project(user_auth, roles):
+    if not can_curate_project(project_id, roles):
         raise HTTPException(status_code=403, detail="Curator access required")
 
     claims_map, refs, entity_curies, relation_ids = get_curation_claims(
@@ -2451,7 +2500,7 @@ def set_claim_verdict(
 ) -> None:
     """Record the current curator's accept/reject verdict on a relation."""
     roles = get_user_project_roles(current_user.user_id, project_id)
-    if not can_curate_project(user_auth, roles):
+    if not can_curate_project(project_id, roles):
         raise HTTPException(status_code=403, detail="Curator access required")
     set_curation_decision(
         project_id, relation_id, current_user.user_id, body.verdict
@@ -2492,9 +2541,21 @@ def can_access_project(user_auth: UserAuth | None, roles: list[str]) -> bool:
     )
 
 
-def can_curate_project(user_auth: UserAuth | None, roles: list[str]) -> bool:
-    """Return True if the user has the curator or manager role."""
-    return "curator" in roles or "manager" in roles
+def _curators_annotate(project_id: int) -> bool:
+    project = get_project(project_id)
+    return project is not None and project.curators_annotate
+
+
+def can_annotate_project(project_id: int, roles: list[str]) -> bool:
+    """Return True if the roles annotate in this project's workflow."""
+    role = "curator" if _curators_annotate(project_id) else "annotator"
+    return role in roles
+
+
+def can_curate_project(project_id: int, roles: list[str]) -> bool:
+    """Return True if the roles curate in this project's workflow."""
+    role = "manager" if _curators_annotate(project_id) else "curator"
+    return role in roles
 
 
 def _require_project_member(
@@ -2509,7 +2570,7 @@ def _require_curator(
     project_id: int, current_user: User, user_auth: UserAuth | None
 ) -> None:
     roles = get_user_project_roles(current_user.user_id, project_id)
-    if not can_curate_project(user_auth, roles):
+    if not can_curate_project(project_id, roles):
         raise HTTPException(status_code=403, detail="Curator access required")
 
 

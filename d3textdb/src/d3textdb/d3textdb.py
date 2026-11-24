@@ -257,6 +257,7 @@ class D3TextDB:
             self._migrate_pdf_queue_index()
             self._migrate_pdf_job_filename()
             self._migrate_pdf_job_progress()
+            self._migrate_project_curators_annotate()
             self._migrate_user_email_unique()
             self._setup_fts()
 
@@ -433,6 +434,26 @@ class D3TextDB:
                     "ALTER TABLE pdf_ingest_job ADD COLUMN pages_done "
                     f"{sql_type} NOT NULL DEFAULT 0"
                 )
+
+    def _migrate_project_curators_annotate(self) -> None:
+        """Add ``project.curators_annotate`` to databases predating it.
+
+        Every existing project was three-tier, so the DDL default of false
+        backfills them all correctly.
+        """
+        with self.engine.begin() as conn:
+            columns = conn.exec_driver_sql(
+                "PRAGMA table_info('project')"
+            ).fetchall()
+            # PRAGMA columns: cid, name, type, notnull, dflt_value, pk
+            if any(row[1] == "curators_annotate" for row in columns):
+                return
+            column = SQLModel.metadata.tables["project"].c.curators_annotate
+            sql_type = column.type.compile(self.engine.dialect)
+            conn.exec_driver_sql(
+                "ALTER TABLE project ADD COLUMN curators_annotate "
+                f"{sql_type} NOT NULL DEFAULT 0"
+            )
 
     def _migrate_user_email_unique(self) -> None:
         """Make ``user.email`` unique on databases that predate the constraint.
@@ -1630,6 +1651,18 @@ class D3TextDB:
             )
             session.commit()
         return project_id
+
+    def set_project_curators_annotate(
+        self, project_id: int, curators_annotate: bool
+    ) -> None:
+        """Switch a project between the three- and two-tier workflows."""
+        with Session(self.engine) as session:
+            session.execute(
+                update(Project)
+                .where(col(Project.project_id) == project_id)
+                .values(curators_annotate=curators_annotate)
+            )
+            session.commit()
 
     def archive_project(self, project_id: int) -> list[str]:
         """Soft-delete a project; preserve annotation data, drop

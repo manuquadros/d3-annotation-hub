@@ -63,7 +63,7 @@ export const load: PageServerLoad = async ({
     const token = cookies.get("auth_token");
     if (!token) redirect(302, "/login");
 
-    const { currentProjectId, isCurator, isSuperuser } = await parent();
+    const { currentProjectId, canCurate, isSuperuser } = await parent();
 
     const projectId =
         url.searchParams.get("project") !== null
@@ -74,7 +74,7 @@ export const load: PageServerLoad = async ({
         error(400, "No project selected");
     }
 
-    if (!isCurator && !isSuperuser) {
+    if (!canCurate && !isSuperuser) {
         error(403, "Curator access required");
     }
 

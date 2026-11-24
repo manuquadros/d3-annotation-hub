@@ -9,8 +9,8 @@ export const load: PageLoad = async ({ fetch, url, parent }) => {
         currentProjectId,
         isAdmin,
         isSuperuser,
-        isCurator,
-        isAnnotator,
+        canCurate,
+        canAnnotate,
         isProjectManager,
     } = await parent();
 
@@ -23,8 +23,8 @@ export const load: PageLoad = async ({ fetch, url, parent }) => {
     }
 
     const destinations: Destination[] = [];
-    if (isAnnotator) destinations.push("annotate");
-    if (isCurator) destinations.push("curate");
+    if (canAnnotate) destinations.push("annotate");
+    if (canCurate) destinations.push("curate");
     if (isProjectManager) destinations.push("manage");
     if (isSuperuser) destinations.push("admin");
 

@@ -5,10 +5,10 @@ access.
 
 ## Landing page
 
-When you log in as a manager without an annotator or curator assignment, you are
-taken directly to the **Project Management** page for your project. If you also
-have an annotator or curator role, you will first see a hub where you can choose
-which activity to start.
+When you log in as a manager who neither annotates nor curates in the project,
+you are taken directly to the **Project Management** page. If you also annotate
+or curate there, you will first see a hub where you can choose which activity to
+start.
 
 ## Adding articles
 
@@ -127,8 +127,8 @@ Open **Users** in the sidebar.
 
 Type any part of the user's email address into the search field. After a short
 pause, a dropdown appears with all matching accounts. Click the account you want
-to add, then select a role (**Annotator** or **Curator**) and click
-**Add to project**.
+to add, then select a role and click **Add to project**. If the project has no
+Annotator role, only **Curator** is offered; see [Roles](#roles).
 
 ### Creating a new account
 
@@ -137,7 +137,8 @@ the bottom of the search dropdown. A form appears with:
 
 - **Email** — pre-filled from your search, but fully editable. Change it to the
   user's actual address if needed.
-- **Role** — choose Annotator or Curator.
+- **Role** — choose Annotator or Curator (only Curator when the project has no
+  Annotator role).
 - **Initial passphrase** — a suggested passphrase is generated automatically.
   Copy it with the clipboard button and share it with the new user; they will use
   it to log in for the first time. Click the refresh button to generate a
@@ -149,11 +150,33 @@ navigating away.
 
 ### Changing roles
 
-Each member row shows **Annotator** and **Curator** as toggle buttons. A filled
+Each member row shows the project's roles as toggle buttons: **Annotator** and
+**Curator**, or only **Curator** when the project has no Annotator role. A filled
 button means the user currently holds that role. A member is either an annotator
 or a curator for a project, not both — selecting one role automatically replaces
 the other. Click an outline button to assign that role; click a filled button to
 remove it entirely. Changes take effect immediately.
+
+### Roles
+
+The **Roles** section at the bottom of the page shows what each role does in
+this project. By default there are three roles:
+
+- **Annotator** — annotates articles.
+- **Curator** — decides which annotations go into the database.
+- **Manager** — administers the project.
+
+Some projects have no separate annotators. Click **Delete role** next to
+**Annotator** to remove the role: curators then annotate, and managers decide
+which annotations go into the database as well as administering the project.
+The role cannot be deleted while any member still holds it; the error message
+names those members. Remove the role from them, or make them curators, and try
+again.
+
+Click **Restore role** to bring the Annotator role back. Curators then curate
+again, and managers only administer.
+
+Members see the change the next time they open a page.
 
 ### Removing a user from the project
 
