@@ -257,6 +257,7 @@ class D3TextDB:
             self._migrate_pdf_queue_index()
             self._migrate_pdf_job_filename()
             self._migrate_pdf_job_progress()
+            self._migrate_user_email_unique()
             self._setup_fts()
 
     def __del__(self) -> None:
@@ -432,6 +433,28 @@ class D3TextDB:
                     "ALTER TABLE pdf_ingest_job ADD COLUMN pages_done "
                     f"{sql_type} NOT NULL DEFAULT 0"
                 )
+
+    def _migrate_user_email_unique(self) -> None:
+        """Make ``user.email`` unique on databases that predate the constraint.
+
+        ``create_user`` names ``email`` as its ON CONFLICT target, which SQLite
+        rejects outright unless a unique index covers that column, so without
+        this step no user can be created on an older database. A unique index
+        is enough for that, and spares a table rebuild. Duplicate emails
+        already stored make the CREATE fail loudly rather than be merged.
+        """
+        with self.engine.begin() as conn:
+            # PRAGMA index_list columns: seq, name, unique, origin, partial
+            for row in conn.exec_driver_sql("PRAGMA index_list('user')"):
+                if not row[2] or row[4]:
+                    continue
+                # PRAGMA index_info columns: seqno, cid, name
+                info = conn.exec_driver_sql(f"PRAGMA index_info('{row[1]}')")
+                if [c[2] for c in info] == ["email"]:
+                    return
+            conn.exec_driver_sql(
+                'CREATE UNIQUE INDEX ix_user_email ON "user" (email)'
+            )
 
     def _entity_fk_needs_cascade(self, table: str) -> bool:
         with self.engine.connect() as conn:

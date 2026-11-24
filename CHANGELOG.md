@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Adding a user no longer fails with a server error on a database created before email addresses were made unique.
 - An article from a PDF now reaches the sidebar annotation queue as soon as the parse finishes, instead of only after a full page reload. The queue also follows a switch to another project.
 - Starting the API and the PDF import worker at the same moment against a new or newly upgraded database no longer kills one of them: whichever starts second now waits for the first to finish setting the database up instead of failing and needing a restart.
 - Restarting the PDF import worker no longer leaves the document it was parsing stuck as parsing for hours. The document goes back in the queue as the worker starts, so it is taken up again straight away.

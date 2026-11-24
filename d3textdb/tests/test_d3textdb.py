@@ -1894,8 +1894,29 @@ _MIGRATION_STEPS_WITH_UPGRADE_TESTS = frozenset(
         "_migrate_pdf_queue_index",
         "_migrate_pdf_job_filename",
         "_migrate_pdf_job_progress",
+        "_migrate_user_email_unique",
     }
 )
+
+
+def test_user_can_be_created_on_a_database_without_unique_email(
+    tmp_path,
+) -> None:
+    """create_user's ON CONFLICT (email) needs a unique index on email."""
+    path = tmp_path / "legacy.db"
+    db = D3TextDB(path)
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql('DROP TABLE "user"')
+        conn.exec_driver_sql(
+            'CREATE TABLE "user" (user_id BINARY(16) NOT NULL, '
+            "email VARCHAR NOT NULL, PRIMARY KEY (user_id))"
+        )
+    db.engine.dispose()
+
+    reopened = D3TextDB(path)
+
+    assert reopened.create_user(User(email="a@example.com"), "pw") is not None
+    assert reopened.create_user(User(email="a@example.com"), "pw") is None
 
 
 def test_every_migration_step_has_an_upgrade_test() -> None:
