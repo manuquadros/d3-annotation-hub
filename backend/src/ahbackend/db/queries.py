@@ -496,9 +496,7 @@ def get_project_queue_with_status(
 
 def get_project_annotation_progress(
     project_id: int,
-) -> list[
-    tuple[str, int, int | None, str | None, str, list[str], list[str]]
-]:
+) -> list[tuple[str, int, int | None, str | None, str, list[str], list[str]]]:
     """Return every project reference with who has completed and who has
     started it.
 

@@ -875,9 +875,7 @@ class TestReferenceProvenance:
         assert r.status_code == 204
 
         body = self._provenance(client, manager_auth, project_id)
-        assert body["relation_provenance"][0]["rejected_by"] == [
-            _CURATOR_EMAIL
-        ]
+        assert body["relation_provenance"][0]["rejected_by"] == [_CURATOR_EMAIL]
         assert body["relation_provenance"][0]["approved_by"] == []
 
     def test_unknown_reference_returns_404(self, seeded, manager_auth):
