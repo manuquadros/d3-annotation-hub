@@ -116,6 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Proposing an entity or property requires membership in the target project (403 otherwise).
 - Curation CURIE rename is scoped to the caller's project (404 for another project's entity).
 - Reading a project's OWL/proposed properties, scoping an entity search to a project, and fetching a project reference now require membership in that project (403 otherwise), so a project's privately coined proposed entities/properties are no longer readable by non-members.
+- Saving an annotation can no longer add an entity to the vocabulary outright: an entity not already known is saved as a proposal awaiting review, and saving no longer changes the names or synonyms of an ontology or accepted entity.
 - Opening, saving or marking complete an article now requires that the article belong to the project it is requested under. With a hand-crafted link, a reader could previously read the full text of, and write annotations against, any article in the database from any project they belonged to.
 - Ontology import is hardened against malicious XML (entity-expansion/XXE and "billion laughs" bombs) while still accepting OBO namespace entities.
 - API proxy routes now percent-encode route and query parameters, closing a parameter-smuggling hole where a value such as `..%2Fontologies%2F5` could redirect a token-bearing request to a different backend endpoint. They also bound the upstream time-to-first-byte and no longer forward backend `Set-Cookie` headers to the browser.

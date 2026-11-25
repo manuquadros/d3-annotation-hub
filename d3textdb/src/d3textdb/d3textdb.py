@@ -547,13 +547,6 @@ class D3TextDB:
         finally:
             raw.close()
 
-    def _clear_preferred_flags(self, session: Session, entity_id: int) -> None:
-        session.execute(
-            update(EntityName)
-            .where(col(EntityName.entity_id) == entity_id)
-            .values(is_preferred=False)
-        )
-
     def search_entities(
         self,
         query: str,
@@ -1107,119 +1100,56 @@ class D3TextDB:
         now = datetime.now(UTC)
 
         with Session(self.engine, autoflush=False) as session:
-            # Upsert entities before inserting pointers.
+            # The client's ``confirmed`` flag is not trusted: an unknown CURIE
+            # becomes a pending proposal, and an existing confirmed entity is
+            # left as it is. The no-op update makes RETURNING yield the
+            # existing row on conflict.
             for entity in ann.entities:
-                if not entity.confirmed:
-                    # Proposed (annotator-coined) entities live in the entity
-                    # table with confirmed=False and project-scoping metadata.
-                    # on_conflict_do_update with a no-op set lets us always get
-                    # the entity_id back (needed to link Name rows), while
-                    # leaving existing rows unchanged on re-save.
-                    int_entity_id = _new_id(
-                        session.execute(
-                            insert(Entity)
-                            .values(
-                                curie=entity.entity_id,
-                                type=entity.kind,
-                                confirmed=False,
-                                project_id=ann.project_id,
-                                proposal_status="pending",
-                                proposed_at=now,
-                            )
-                            .on_conflict_do_update(
-                                index_elements=["curie"],
-                                set_={
-                                    "type": Entity.type
-                                },  # no-op; keeps existing row
-                            )
-                            .returning(col(Entity.entity_id))
-                        ).scalar_one()
+                int_entity_id, confirmed = session.execute(
+                    insert(Entity)
+                    .values(
+                        curie=entity.entity_id,
+                        type=entity.kind,
+                        confirmed=False,
+                        project_id=ann.project_id,
+                        proposal_status="pending",
+                        proposed_at=now,
                     )
+                    .on_conflict_do_update(
+                        index_elements=["curie"],
+                        set_={"type": Entity.type},
+                    )
+                    .returning(col(Entity.entity_id), col(Entity.confirmed))
+                ).one()
 
-                    # Store preferred_name so the entity is searchable and the
-                    # admin listing has a meaningful label.
-                    trimmed = entity.preferred_name.strip()
-                    if trimmed:
-                        name_id = _new_id(
-                            session.execute(
-                                insert(Name)
-                                .values(label=trimmed)
-                                .on_conflict_do_update(
-                                    index_elements=["label"],
-                                    set_={"label": Name.label},
-                                )
-                                .returning(col(Name.id))
-                            ).scalar_one()
-                        )
-                        session.execute(
-                            insert(EntityName)
-                            .values(
-                                entity_id=int_entity_id,
-                                name_id=name_id,
-                                is_preferred=True,
-                            )
-                            .on_conflict_do_update(
-                                index_elements=["entity_id", "name_id"],
-                                set_={"is_preferred": True},
-                            )
-                        )
+                # Store preferred_name so the proposal is searchable and the
+                # admin listing has a meaningful label.
+                trimmed = entity.preferred_name.strip()
+                if confirmed or not trimmed:
                     continue
-
-                # Confirmed (ontology) entity — upsert into entity table.
-                int_entity_id = _new_id(
+                name_id = _new_id(
                     session.execute(
-                        insert(Entity)
-                        .values(
-                            curie=entity.entity_id,
-                            type=entity.kind,
-                            confirmed=True,
-                        )
+                        insert(Name)
+                        .values(label=trimmed)
                         .on_conflict_do_update(
-                            index_elements=["curie"],
-                            set_={
-                                "type": Entity.type
-                            },  # confirmed intentionally omitted
+                            index_elements=["label"],
+                            set_={"label": Name.label},
                         )
-                        .returning(col(Entity.entity_id))
+                        .returning(col(Name.id))
                     ).scalar_one()
                 )
-
-                # Upsert all names (preferred + synonyms) into Name table,
-                # then link via EntityName.
-                # Exclude any synonym equal to the preferred name so the
-                # preferred flag is never overwritten to False.
-                all_names = [(entity.preferred_name, True)] + [
-                    (s, False)
-                    for s in entity.synonyms
-                    if s != entity.preferred_name
-                ]
-                # Clears stale flags when a preferred name changes across
-                # imports.
-                self._clear_preferred_flags(session, int_entity_id)
-                for label, is_preferred in all_names:
-                    name_id = _new_id(
-                        session.execute(
-                            insert(Name)
-                            .values(label=label)
-                            .on_conflict_do_update(
-                                index_elements=["label"],
-                                set_={"label": Name.label},
-                            )
-                            .returning(col(Name.id))
-                        ).scalar_one()
+                session.execute(
+                    insert(EntityName)
+                    .values(
+                        entity_id=_new_id(int_entity_id),
+                        name_id=name_id,
+                        is_preferred=True,
                     )
-                    session.execute(
-                        insert(EntityName)
-                        .values(
-                            entity_id=int_entity_id,
-                            name_id=name_id,
-                            is_preferred=is_preferred,
-                        )
-                        .on_conflict_do_update(
-                            index_elements=["entity_id", "name_id"],
-                            set_={"is_preferred": is_preferred},
-                        )
+                    .on_conflict_do_update(
+                        index_elements=["entity_id", "name_id"],
+                        set_={"is_preferred": True},
                     )
+                )
 
             session.flush()
 

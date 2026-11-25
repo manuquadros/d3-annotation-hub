@@ -540,6 +540,23 @@ def test_get_reference_annotation_resolves_names_and_synonyms() -> None:
         email="names@dsmz.de",
     )
     db.create_user(user, "pw")
+    db.load_ontology_entities(
+        db.store_ontology("X", "X", "http://x/"),
+        [
+            EntityAnnotation(
+                entity_id="X:1",
+                preferred_name="Alpha",
+                kind="d3o:Bacteria",
+                synonyms=["a-one", "a-two"],
+            ),
+            EntityAnnotation(
+                entity_id="X:2",
+                preferred_name="Beta",
+                kind="d3o:Enzyme",
+                synonyms=["b-one"],
+            ),
+        ],
+    )
 
     reference = Reference(
         reference_id=1,
@@ -985,6 +1002,95 @@ def test_load_ontology_entities_flags_preferred_not_synonyms() -> None:
         ],
     )
     assert _entity_names(db, "O:1") == {"Pref": True, "a": False, "b": False}
+
+
+def _save_entity(db: D3TextDB, entity: EntityAnnotation) -> int:
+    """Save one annotation pointing at ``entity``; return its project id."""
+    from uuid import uuid4
+
+    project_id = db.create_project(f"P-{uuid4()}")
+    user = User(user_id=uuid4(), email=f"{uuid4()}@x.example")
+    db.create_user(user, "pw")
+    reference = Reference(
+        pubmed_id=777000 + project_id,
+        authors="A",
+        title="T",
+        journal="J",
+        volume="1",
+        pages="1",
+        year=2025,
+        body="body text",
+    )
+    db.store_annotation(
+        ReferenceAnnotation(
+            user=user,
+            reference=reference,
+            entities=[entity],
+            pointers=[Pointer(entity_id=entity.entity_id, offset=0, length=4)],
+            relations=[],
+            completed=False,
+            last_updated=_NOW,
+            project_id=project_id,
+        )
+    )
+    return project_id
+
+
+def test_store_annotation_unknown_confirmed_entity_becomes_proposal() -> None:
+    """A client's ``confirmed=True`` does not mint a confirmed entity."""
+    db = D3TextDB()
+    project_id = _save_entity(
+        db,
+        EntityAnnotation(
+            entity_id="NEW:1",
+            preferred_name="Minted",
+            kind="d3o:Bacteria",
+            confirmed=True,
+        ),
+    )
+
+    with Session(db.engine) as session:
+        row = session.execute(
+            select(
+                Entity.confirmed, Entity.proposal_status, Entity.project_id
+            ).where(Entity.curie == "NEW:1")
+        ).one()
+    assert row == (False, "pending", project_id)
+    assert _entity_names(db, "NEW:1") == {"Minted": True}
+
+
+def test_store_annotation_leaves_ontology_entity_names_untouched() -> None:
+    db = D3TextDB()
+    ontology_id = db.store_ontology("O", "O", "http://o/")
+    db.load_ontology_entities(
+        ontology_id,
+        [
+            EntityAnnotation(
+                entity_id="O:1",
+                preferred_name="A",
+                kind="d3o:Bacteria",
+                synonyms=["a1"],
+            )
+        ],
+    )
+
+    _save_entity(
+        db,
+        EntityAnnotation(
+            entity_id="O:1",
+            preferred_name="Z",
+            kind="d3o:Enzyme",
+            synonyms=["zz"],
+            confirmed=True,
+        ),
+    )
+
+    assert _entity_names(db, "O:1") == {"A": True, "a1": False}
+    with Session(db.engine) as session:
+        row = session.execute(
+            select(Entity.confirmed, Entity.type).where(Entity.curie == "O:1")
+        ).one()
+    assert row == (True, "d3o:Bacteria")
 
 
 def test_load_ontology_entities_reimport_resets_preferred_and_refreshes_is_class() -> (
