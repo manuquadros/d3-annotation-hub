@@ -510,7 +510,7 @@ class TestCropCleanupOnTerminalFailure:
         crop_dir.mkdir(parents=True)
         (crop_dir / "001.png").write_bytes(b"a crop from a failed attempt")
 
-        def _parse(pdf_path, *, ocr=None, encode_image=None):
+        def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
             raise OcrResponseError("garbled")
 
         monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
@@ -532,7 +532,7 @@ class TestCropCleanupOnTerminalFailure:
         crop_dir.mkdir(parents=True)
         (crop_dir / "001.png").write_bytes(b"a crop from a failed attempt")
 
-        def _parse(pdf_path, *, ocr=None, encode_image=None):
+        def _parse(pdf_path, *, ocr=None, encode_image=None, on_page_done=None):
             raise OcrResponseError("garbled")
 
         monkeypatch.setattr(pdf_worker, "lightonocr_pdf_to_document", _parse)
