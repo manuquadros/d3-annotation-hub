@@ -59,6 +59,7 @@ def _document(
     """
     html = _document_shell(
         title_html="A parsed article",
+        title_text="A parsed article",
         byline_html="Jane Doe1",
         abstract=_abstract_section([abstract] if abstract else []),
         metadata=metadata,
@@ -729,6 +730,7 @@ class TestSplitDocument:
         """
         html = _document_shell(
             title_html="A parsed article",
+            title_text="A parsed article",
             byline_html="Doe, J.",
             abstract=f'<section class="abstract">\n{_ABSTRACT}\n</section>',
             metadata="",

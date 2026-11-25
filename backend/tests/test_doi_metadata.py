@@ -170,6 +170,7 @@ class TestFetchMetadataFromDoi:
 def _document(title: str, doi: str | None = "10.1/xyz") -> ParsedDocument:
     html = _document_shell(
         title_html=title,
+        title_text=title,
         byline_html="",
         abstract=_abstract_section(["<p>Abstract.</p>"]),
         metadata="",

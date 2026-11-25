@@ -19,7 +19,7 @@ dependencies = [
   "d3textdb",
   "apiadapters @ git+https://github.com/manuquadros/apiadapters.git@v0.2.0",
   "xmlparser @ git+https://github.com/manuquadros/xmlparser.git@master",
-  "manuscribe @ git+https://github.com/manuquadros/manuscribe.git@main",
+  "manuscribe @ git+https://github.com/manuquadros/manuscribe.git@v0.3.0",
   "gunicorn>=25.3.0",
   "tomlkit>=0.14.0",
   "xkcdpass>=1.30.0",
